@@ -58,6 +58,7 @@ import {
   type ReembedMessage,
   runReembedSweep,
 } from "./backfill"
+import { stripBase, stripBasePath } from "./base-path"
 import { type BeatEnv, withBeat } from "./beat"
 import type { ApiBindings } from "./bindings"
 import { isDeviceFlowPath, mountDeviceFlow } from "./device-flow/routes"
@@ -163,6 +164,11 @@ export interface CreateAppOptions {
    * inline path, and a real Workflow is async/durable (not ready by the time the POST returns).
    */
   inlineIngest?: boolean
+  /**
+   * Mount the Meet ingest route (`/ingest/meet`) and its auth exemption. Default `true`. With
+   * `false`, `/ingest/meet` is handled like any unknown path (401 without a bearer, 404 with one).
+   */
+  meet?: boolean
 }
 
 type AppEnv = { Bindings: ApiBindings; Variables: { principal: Principal } }
@@ -273,6 +279,7 @@ const makeScopedServicesFromEnv: MakeServices = (env, principal) => {
 
 export const createApp = (options: CreateAppOptions = {}): Hono<AppEnv> => {
   const makeServices: MakeServices = options.makeServices ?? makeScopedServicesFromEnv
+  const meet = options.meet ?? true
   const app = new Hono<AppEnv>()
 
   // ── Edge auth (invariant 17): resolve ONCE, attach the Principal, 401 on failure. ──
@@ -297,7 +304,7 @@ export const createApp = (options: CreateAppOptions = {}): Hono<AppEnv> => {
       // Upload URLs (from `request_upload`) carry their own signed token; no bearer is sent.
       isUploadPath(c.req.path) ||
       // gdrive-watcher dispatches carry a static bearer (MEET_INGEST_TOKEN) checked by the route.
-      isMeetPath(c.req.path)
+      (meet && isMeetPath(c.req.path))
     )
       return next()
     const principal = await resolvePrincipal(c.env, c.req.raw, {
@@ -334,27 +341,29 @@ export const createApp = (options: CreateAppOptions = {}): Hono<AppEnv> => {
   mountUploads(app)
 
   // ── gdrive-watcher receiver (/ingest/meet) — exempted above; own static-bearer auth + env tenant.
-  mountMeet(app, {
-    makeServices,
-    ingest: async (env, services, principal, params, fp) => {
-      const ingestParams: BatchIngestParams = {
-        documentId: params.documentId,
-        r2Key: params.r2Key,
-        contentType: "text/markdown",
-        scope: null,
-        ...(params.path !== null ? { path: params.path } : {}),
-      }
-      const workflow = options.inlineIngest ? undefined : env.BATCH_INGEST
-      if (workflow) {
-        await workflow.create({
-          id: await workflowInstanceId(`ingest-${principal.tenantId}-${fp}`),
-          params: { principal, ingest: ingestParams },
-        })
-        return { status: "accepted" as const, chunkCount: 0 }
-      }
-      return { ...(await runBatchIngest(services, ingestParams)) }
-    },
-  })
+  if (meet) {
+    mountMeet(app, {
+      makeServices,
+      ingest: async (env, services, principal, params, fp) => {
+        const ingestParams: BatchIngestParams = {
+          documentId: params.documentId,
+          r2Key: params.r2Key,
+          contentType: "text/markdown",
+          scope: null,
+          ...(params.path !== null ? { path: params.path } : {}),
+        }
+        const workflow = options.inlineIngest ? undefined : env.BATCH_INGEST
+        if (workflow) {
+          await workflow.create({
+            id: await workflowInstanceId(`ingest-${principal.tenantId}-${fp}`),
+            params: { principal, ingest: ingestParams },
+          })
+          return { status: "accepted" as const, chunkCount: 0 }
+        }
+        return { ...(await runBatchIngest(services, ingestParams)) }
+      },
+    })
+  }
 
   // ── Notion OAuth callback (/notion/callback) — public browser redirect; verifies its own nonce.
   mountNotion(app)
@@ -795,7 +804,7 @@ type WorkerBindings = ApiBindings & SessionBindings & BackfillBindings & DreamBi
  * `@brain/db` (`createAuditExportCursorStore`, OAUTH_KV-backed) — apps/api may not name a raw
  * binding (boundary-lint). The re-embed sweep enqueues references onto `REEMBED_QUEUE`.
  */
-const scheduled = async (
+export const scheduled = async (
   controller: ScheduledController,
   env: WorkerBindings,
   ctx: ExecutionContext,
@@ -830,25 +839,28 @@ const scheduled = async (
 }
 
 /**
- * `queue()`: dispatch by queue name:
- *   - `brain-backfill`     → `handleBackfillQueue` (enumerate→consume→capture)
- *   - `brain-reembed`      → `handleReembedQueue` (re-embed one chunk in place)
- *   - `brain-vault-events` → `handleVaultEventQueue` (R2 event notification → incremental ingest)
- *   - `brain-notion-events`→ `handleNotionEventQueue` (Notion webhook → incremental ingest)
+ * `queue()`: dispatch by queue-name suffix (throws on any other queue):
+ *   - `*-backfill`      → `handleBackfillQueue` (enumerate→consume→capture)
+ *   - `*-reembed`       → `handleReembedQueue` (re-embed one chunk in place)
+ *   - `*-vault-events`  → `handleVaultEventQueue` (R2 event notification → incremental ingest)
+ *   - `*-notion-events` → `handleNotionEventQueue` (Notion webhook → incremental ingest)
  * Each handler acks/retries per message and routes exhausted messages to its DLQ.
  */
-const queue = async (
+export const queue = async (
   batch: MessageBatch<BackfillMessage | ReembedMessage | R2EventMessage | NotionEventMessage>,
   env: WorkerBindings,
 ): Promise<void> => {
-  if (batch.queue === "brain-backfill") {
+  // Suffix match: every environment prefixes the same four queues (`brain-v2-…`, `brain-test-…`).
+  if (batch.queue.endsWith("-backfill")) {
     await handleBackfillQueue(batch as MessageBatch<BackfillMessage>, env)
-  } else if (batch.queue === "brain-reembed") {
+  } else if (batch.queue.endsWith("-reembed")) {
     await handleReembedQueue(batch as MessageBatch<ReembedMessage>, env)
-  } else if (batch.queue === "brain-vault-events") {
+  } else if (batch.queue.endsWith("-vault-events")) {
     await handleVaultEventQueue(batch as MessageBatch<R2EventMessage>, env)
-  } else if (batch.queue === "brain-notion-events") {
+  } else if (batch.queue.endsWith("-notion-events")) {
     await handleNotionEventQueue(batch as MessageBatch<NotionEventMessage>, env)
+  } else {
+    throw new Error(`queue(): no handler for queue "${batch.queue}"`)
   }
 }
 
@@ -877,25 +889,41 @@ const queue = async (
 // biome-ignore lint/suspicious/noExplicitAny: test env augmentation incompatibility (see above)
 type AnyOAuthProvider = OAuthProvider<any>
 
-export const createOAuthWorker = (options: CreateAppOptions = {}): AnyOAuthProvider => {
+export interface OAuthWorkerOptions extends CreateAppOptions {
+  /**
+   * Mount prefix, e.g. `"/api"`. The OAuthProvider endpoints and the `/mcp` resource are served
+   * under it; the Hono app and the MCP handler receive the path with it removed (`stripBase`).
+   * Default `""`: served at the root, exactly as before.
+   */
+  basePath?: string
+}
+
+export const createOAuthWorker = (options: OAuthWorkerOptions = {}): AnyOAuthProvider => {
+  const basePath = options.basePath ?? ""
   const honoApp = createApp(options)
 
   return new OAuthProvider({
-    // Protected resource: all /mcp requests require a valid access token.
-    // biome-ignore lint/suspicious/noExplicitAny: see AnyOAuthProvider comment above
-    apiHandlers: { "/mcp": mcpApiHandler as any },
+    // Protected resource: all /mcp requests require a valid access token. The handler keeps the
+    // original `ctx`, which carries the `props` the provider set.
+    apiHandlers: {
+      [`${basePath}/mcp`]: {
+        fetch: (req: Request, env: ApiBindings, ctx: ExecutionContext) =>
+          mcpApiHandler.fetch(stripBase(req, basePath), env, ctx),
+        // biome-ignore lint/suspicious/noExplicitAny: see AnyOAuthProvider comment above
+      } as any,
+    },
 
     // Everything else falls through to the Hono app (REST API, device-flow, /authorize, etc.).
     defaultHandler: {
       fetch: (req: Request, env: unknown, ctx: ExecutionContext) =>
-        honoApp.fetch(req, env as ApiBindings, ctx),
+        honoApp.fetch(stripBase(req, basePath), env as ApiBindings, ctx),
       // biome-ignore lint/suspicious/noExplicitAny: see AnyOAuthProvider comment above
     } as any,
 
     // OAuth 2.1 endpoints advertised in the discovery document.
-    authorizeEndpoint: "/authorize",
-    tokenEndpoint: "/oauth/token",
-    clientRegistrationEndpoint: "/register",
+    authorizeEndpoint: `${basePath}/authorize`,
+    tokenEndpoint: `${basePath}/oauth/token`,
+    clientRegistrationEndpoint: `${basePath}/register`,
 
     // Scopes supported by this provider.
     scopesSupported: ["brain:read", "brain:write", "brain:admin"],
@@ -918,8 +946,8 @@ export const createOAuthWorker = (options: CreateAppOptions = {}): AnyOAuthProvi
      */
     resolveExternalToken: async ({ token: _token, request, env }) => {
       try {
-        const url = new URL(request.url)
-        const slugMatch = url.pathname.match(/^\/mcp\/([^/]+)\/?$/)
+        const pathname = stripBasePath(new URL(request.url).pathname, basePath)
+        const slugMatch = pathname.match(/^\/mcp\/([^/]+)\/?$/)
         const activeTenantSlug = slugMatch?.[1]
 
         const principal = await resolvePrincipal(env as unknown as WorkerBindings, request, {

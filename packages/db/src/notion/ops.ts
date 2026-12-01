@@ -137,7 +137,7 @@ export const connectNotionOp: NotionBoundOp<
     // the tenant (the browser redirect carries no bearer). The nonce is the tenant binding.
     const nonce = randomToken("")
     await storeNotionOAuthNonce(ctx.env, nonce, ctx.principal.tenantId)
-    return { configured: true, authorizeUrl: buildNotionAuthorizeUrl(clientId, nonce) }
+    return { configured: true, authorizeUrl: buildNotionAuthorizeUrl(ctx.env, clientId, nonce) }
   },
 }
 

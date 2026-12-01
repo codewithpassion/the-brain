@@ -6,7 +6,14 @@
  * error — never a silent unauthenticated request (invariant 17).
  */
 import { type DeviceFlowDeps, refreshGrant } from "./auth/device"
-import { type BrainConfig, getProfile, loadConfig, saveConfig, withProfile } from "./config"
+import {
+  assertNonLegacyApiUrl,
+  type BrainConfig,
+  getProfile,
+  loadConfig,
+  saveConfig,
+  withProfile,
+} from "./config"
 
 /** Global flags shared by every command (program-level). */
 export interface GlobalFlags {
@@ -69,6 +76,7 @@ export const resolveSession = (
   const profileName = resolveProfileName(config, flags, env)
   const profile = getProfile(config, profileName)
   const apiUrl = flags.api?.trim() || env.BRAIN_API?.trim() || profile.apiUrl
+  assertNonLegacyApiUrl(apiUrl)
   const token = env.BRAIN_TOKEN?.trim() || profile.token || profile.accessToken
   if (!token) {
     throw new Error(

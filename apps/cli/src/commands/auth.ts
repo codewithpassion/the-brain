@@ -17,7 +17,14 @@ import {
   requestDeviceAuthorization,
   ServerEndpointPendingError,
 } from "../auth/device"
-import { type BrainConfig, getProfile, type Profile, redactProfile, withProfile } from "../config"
+import {
+  assertNonLegacyApiUrl,
+  type BrainConfig,
+  getProfile,
+  type Profile,
+  redactProfile,
+  withProfile,
+} from "../config"
 import type { CliDeps } from "../deps"
 import { addGlobalFlags } from "../flags"
 import { createPrinter } from "../render"
@@ -48,6 +55,13 @@ const handleTokenLogin = async (deps: CliDeps, command: Command, token?: string)
   const config = deps.loadConfig()
   const name = profileName(config, globals, deps.env)
   const profile = applyGlobals(getProfile(config, name), globals)
+  try {
+    assertNonLegacyApiUrl(profile.apiUrl)
+  } catch (error) {
+    printer.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+    return
+  }
   deps.saveConfig(withProfile(config, name, { ...profile, token: key }))
   printer.print({ loggedIn: true, profile: name, ...redactProfile({ ...profile, token: key }) })
 }
@@ -88,6 +102,7 @@ const handleDeviceLogin = async (deps: CliDeps, command: Command): Promise<void>
   const profile = applyGlobals(getProfile(config, name), globals)
   const apiUrl = profile.apiUrl
   try {
+    assertNonLegacyApiUrl(apiUrl)
     const authorization = await requestDeviceAuthorization(deps.deviceDeps, { apiUrl })
     deps.out(
       `To authorize, open ${authorization.verificationUriComplete ?? authorization.verificationUri}`,

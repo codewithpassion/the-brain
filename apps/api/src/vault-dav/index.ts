@@ -160,6 +160,13 @@ const multiStatus = (responses: string[]): string =>
 
 // ── CORS + DAV capability headers ─────────────────────────────────────────────
 
+/**
+ * Path prefix of the public API origin (`API_URL`'s pathname, trailing slash removed), so hrefs
+ * match what the client requested: `""` at the root, `"/api"` when mounted under `/api`.
+ */
+const davBase = (env: ApiBindings): string =>
+  env.API_URL === undefined ? "" : new URL(env.API_URL).pathname.replace(/\/$/, "")
+
 const DAV_HEADERS = {
   DAV: "1,2",
   Allow: "OPTIONS, PROPFIND, GET, HEAD, PUT, DELETE, MKCOL",
@@ -271,7 +278,8 @@ export const mountVaultDav = (app: Hono<AppEnv>): void => {
       : afterDav === MAGIC_ROOT
         ? ""
         : afterDav.slice(MAGIC_ROOT.length + 1)
-    const hrefRoot = mounted ? `/dav/${MAGIC_ROOT}` : "/dav"
+    const davRoot = `${davBase(env)}/dav`
+    const hrefRoot = mounted ? `${davRoot}/${MAGIC_ROOT}` : davRoot
     // A trailing slash is WebDAV's convention for a collection (directory). R2 has no real
     // directories, so we can't distinguish an empty folder from a nonexistent one — a
     // trailing-slash request is treated as an (possibly empty) collection rather than 404.

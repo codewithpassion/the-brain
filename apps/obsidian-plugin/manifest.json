@@ -5,6 +5,6 @@
   "minAppVersion": "1.4.0",
   "description": "Connect Obsidian to your Brain knowledge base (think, search, memory, backlinks).",
   "author": "The Brain",
-  "authorUrl": "https://brain-api.dominik-fretz.workers.dev",
+  "authorUrl": "https://brain.hei.dev",
   "isDesktopOnly": false
 }

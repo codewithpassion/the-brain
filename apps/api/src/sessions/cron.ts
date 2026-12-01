@@ -93,8 +93,8 @@ export const runIdlePromotionSweep = async (
 }
 
 export interface AuditExportCursorStore {
-  get(tenantId: string): Promise<number>
-  set(tenantId: string, cursor: number): Promise<void>
+  get(tenantId: string): Promise<string>
+  set(tenantId: string, cursor: string): Promise<void>
 }
 
 /**

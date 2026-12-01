@@ -6,6 +6,7 @@
  * CSRF guard AND the tenant binding — an attacker cannot forge a callback for another tenant
  * without a live server-minted nonce.
  */
+import { apiBase } from "../api-url"
 import type { BrainBindings } from "../env"
 
 /** Notion's OAuth authorize + token endpoints (public integration flow). */
@@ -13,10 +14,10 @@ export const NOTION_AUTHORIZE_URL = "https://api.notion.com/v1/oauth/authorize"
 export const NOTION_TOKEN_URL = "https://api.notion.com/v1/oauth/token"
 
 /**
- * The redirect URI registered on the Notion integration. Hardcoded (like the vault `DAV_ENDPOINT`)
- * — it must exactly match the value configured in the Notion integration settings (a human step).
+ * The redirect URI registered on the Notion integration, derived from `API_URL`. It must exactly
+ * match the value configured in the Notion integration settings (a human step).
  */
-export const NOTION_REDIRECT_URI = "https://brain-api.dominik-fretz.workers.dev/notion/callback"
+export const notionRedirectUri = (env: BrainBindings): string => `${apiBase(env)}/notion/callback`
 
 const NONCE_PREFIX = "notion:oauth:"
 const NONCE_TTL_SECONDS = 600 // 10 minutes to complete consent
@@ -120,12 +121,16 @@ export const deleteNotionPendingGrant = async (
 }
 
 /** Build the Notion authorize URL for the consent redirect (`owner=user`, `response_type=code`). */
-export const buildNotionAuthorizeUrl = (clientId: string, state: string): string => {
+export const buildNotionAuthorizeUrl = (
+  env: BrainBindings,
+  clientId: string,
+  state: string,
+): string => {
   const params = new URLSearchParams({
     client_id: clientId,
     response_type: "code",
     owner: "user",
-    redirect_uri: NOTION_REDIRECT_URI,
+    redirect_uri: notionRedirectUri(env),
     state,
   })
   return `${NOTION_AUTHORIZE_URL}?${params.toString()}`

@@ -19,7 +19,7 @@ const toBase64Url = (bytes: Uint8Array): string => {
   return btoa(chars.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-const fromBase64Url = (value: string): Uint8Array => {
+const fromBase64Url = (value: string): Uint8Array<ArrayBuffer> => {
   const base64 = value.replace(/-/g, "+").replace(/_/g, "/")
   const binary = atob(base64)
   const out = new Uint8Array(binary.length)

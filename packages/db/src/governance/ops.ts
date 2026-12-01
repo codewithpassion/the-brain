@@ -9,7 +9,13 @@ import { type AnyOpDef, defineOp, type OpRegistry } from "@brain/shared"
 import { z } from "zod"
 import type { ScopedChunk } from "../scoped/db"
 import type { SessionServices } from "../sessions/services"
-import type { BreakGlassFact, PendingDreamReview } from "./store"
+import {
+  type AuditExportResult,
+  type BreakGlassFact,
+  formatAuditCursor,
+  type PendingDreamReview,
+  parseAuditCursor,
+} from "./store"
 
 // ── Op contracts ──────────────────────────────────────────────────────────────────
 
@@ -68,14 +74,13 @@ export const AUDIT_EXPORT_OP = defineOp({
   surfaces: ["rest", "cli"],
   input: z.object({
     cursor: z
-      .number()
-      .int()
-      .default(0)
+      .union([z.string(), z.number().int()])
+      .default("0")
       .describe(
-        "Epoch-ms cursor from the last export (0 for first run). Persist the returned cursor for the next call.",
+        'Cursor from the last export ("<at>:<id>"; "0" for first run; a legacy epoch-ms number still works). Persist the returned cursor for the next call.',
       ),
   }),
-  output: z.object({ r2Key: z.string().nullable(), exported: z.number(), cursor: z.number() }),
+  output: z.object({ r2Key: z.string().nullable(), exported: z.number(), cursor: z.string() }),
 })
 
 /** `list_pending_reviews` — the Dream engine's pending contradictions for the Dreams screen. */
@@ -206,19 +211,25 @@ export const breakGlassRead = async (
  * Export new `memory_audit` rows since `cursor` to a tamper-evident R2 ndjson object (§7.6 SC7).
  * The key is timestamped (`audit/${window}/${exportedAt}.ndjson`) and NEVER rewritten, so the
  * durable export stays append-only even if a future bug mutated the live table. Returns the new
- * cursor (max `at` exported) the caller persists for the next sweep.
+ * cursor (`"<at>:<id>"` of the last row exported) the caller persists for the next sweep. A legacy
+ * plain-decimal cursor resumes like the old `at > cursor`.
  */
 export const auditExport = async (
   services: SessionServices,
-  cursor: number,
+  cursor: string | number,
   exportedAt: string = new Date().toISOString(),
-): Promise<{ r2Key: string | null; exported: number; cursor: number }> => {
-  const rows = await services.governance.readAuditSince(cursor)
-  if (rows.length === 0) return { r2Key: null, exported: 0, cursor }
+): Promise<AuditExportResult> => {
+  const raw = String(cursor)
+  const rows = await services.governance.readAuditSince(parseAuditCursor(raw))
+  if (rows.length === 0) return { r2Key: null, exported: 0, cursor: raw }
   const ndjson = `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`
   const window = exportedAt.slice(0, 7) // YYYY-MM
   const r2Key = `audit/${window}/${exportedAt}.ndjson`
   await services.blobs.put(r2Key, ndjson)
   const last = rows[rows.length - 1]
-  return { r2Key, exported: rows.length, cursor: last?.at ?? cursor }
+  return {
+    r2Key,
+    exported: rows.length,
+    cursor: last === undefined ? raw : formatAuditCursor({ at: last.at, id: last.id }),
+  }
 }

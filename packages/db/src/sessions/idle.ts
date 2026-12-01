@@ -59,24 +59,24 @@ export const listTenantIds = async (env: BrainBindings): Promise<string[]> => {
   return rows.results.map((row) => row.id)
 }
 
-/** Per-tenant audit-export cursor store (the high-water `memory_audit.at` the sweep persists). */
+/** Per-tenant audit-export cursor store (the `"<at>:<id>"` high-water mark the sweep persists). */
 export interface AuditExportCursorStore {
-  get(tenantId: string): Promise<number>
-  set(tenantId: string, cursor: number): Promise<void>
+  get(tenantId: string): Promise<string>
+  set(tenantId: string, cursor: string): Promise<void>
 }
 
 /**
  * Build the audit-export cursor store backed by `OAUTH_KV` (key `audit-export-cursor:${tenantId}`).
  * The raw KV access lives HERE in `packages/db` (invariant 2 / boundary-lint) — the orchestrator's
- * `scheduled()` handler may not name a raw binding. The cursor is the max `memory_audit.at` already
- * exported for that tenant, so the next sweep resumes append-only.
+ * `scheduled()` handler may not name a raw binding. The value is `"<at>:<id>"` of the last row
+ * already exported for that tenant (or a legacy plain-decimal `at`, which `auditExport` reads as
+ * `(at, +infinity)`), so the next sweep resumes append-only. Parsing lives in `parseAuditCursor`.
  */
 export const createAuditExportCursorStore = (env: BrainBindings): AuditExportCursorStore => ({
-  async get(tenantId: string): Promise<number> {
-    const raw = await env.OAUTH_KV.get(`audit-export-cursor:${tenantId}`)
-    return raw === null ? 0 : Number(raw)
+  async get(tenantId: string): Promise<string> {
+    return (await env.OAUTH_KV.get(`audit-export-cursor:${tenantId}`)) ?? "0"
   },
-  async set(tenantId: string, cursor: number): Promise<void> {
-    await env.OAUTH_KV.put(`audit-export-cursor:${tenantId}`, String(cursor))
+  async set(tenantId: string, cursor: string): Promise<void> {
+    await env.OAUTH_KV.put(`audit-export-cursor:${tenantId}`, cursor)
   },
 })

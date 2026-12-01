@@ -12,6 +12,8 @@
 export * from "./admin"
 // ── Isolation chokepoints + AI wrappers + factory (Phase 1c) ──────────────────
 export * from "./ai"
+// ── Public API base URL (from `API_URL`) ──────────────────────────────────────
+export { apiBase } from "./api-url"
 // ── Edge auth spine (Phase 1d) ────────────────────────────────────────────────
 export * from "./auth"
 // ── Backfill spine + re-embed migration (Phase 3) ─────────────────────────────

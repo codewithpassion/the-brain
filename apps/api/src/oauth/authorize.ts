@@ -120,10 +120,12 @@ export const mountOAuthHandlers = (app: Hono<AppEnv>, options: MountOAuthOptions
     }
 
     async function afterSignIn(token) {
-      // Fetch the user's org list (never puts the token in the URL).
+      // Fetch the user's org list (never puts the token in the URL). The fetch URLs are relative
+      // so they resolve under the mount prefix (/authorize → /authorize/orgs, /api/authorize →
+      // /api/authorize/orgs; likewise /callback).
       let orgList = [];
       try {
-        const r = await fetch('/authorize/orgs', {
+        const r = await fetch('authorize/orgs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token })
@@ -161,7 +163,7 @@ export const mountOAuthHandlers = (app: Hono<AppEnv>, options: MountOAuthOptions
       try {
         const body = { token: token, state: STATE_TOKEN };
         if (tenantId) body.tenantId = tenantId;
-        const r = await fetch('/callback', {
+        const r = await fetch('callback', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)

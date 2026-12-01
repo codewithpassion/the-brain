@@ -1,6 +1,6 @@
 # Brain Obsidian Plugin
 
-Connects Obsidian to your deployed [Brain API](https://brain-api.dominik-fretz.workers.dev).
+Connects Obsidian to your deployed [Brain API](https://brain.hei.dev/api).
 
 ## Features
 
@@ -34,7 +34,7 @@ Open **Settings → Brain** and fill in:
 
 | Field | Default | Notes |
 |---|---|---|
-| **API base URL** | `https://brain-api.dominik-fretz.workers.dev` | Your deployed Worker URL |
+| **API base URL** | `https://brain.hei.dev/api` | Your Brain API URL |
 | **API key** | *(empty)* | A `bk_` key from the Brain admin panel |
 | **Default scope** | *(empty)* | Pre-filter all queries to a scope; leave blank for all content |
 | **Brain folder** | `Brain` | Vault folder for pulled notes and backlinks output |
@@ -84,4 +84,4 @@ bun run dev          # watch mode
 bun run typecheck    # tsc --noEmit
 ```
 
-The plugin connects to `https://brain-api.dominik-fretz.workers.dev` by default (configurable in settings).
+The plugin connects to `https://brain.hei.dev/api` by default (configurable in settings).

@@ -142,8 +142,8 @@ export const handleBreakGlassRead = (
 /** `audit_export` — export new audit rows to tamper-evident R2 ndjson (admin-only). */
 export const handleAuditExport = (
   services: SessionServices,
-  input: { cursor: number },
-): Promise<{ r2Key: string | null; exported: number; cursor: number }> =>
+  input: { cursor: string | number },
+): Promise<{ r2Key: string | null; exported: number; cursor: string }> =>
   auditExport(services, input.cursor)
 
 /** Build the session/governance services for a request (re-exported for the orchestrator). */

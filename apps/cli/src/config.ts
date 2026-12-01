@@ -15,7 +15,27 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 /** The default API base URL — overridable per profile (`--api`) or via `$BRAIN_API`. */
-export const DEFAULT_API_URL = "https://brain-api.dominik-fretz.workers.dev"
+export const DEFAULT_API_URL = "https://brain.hei.dev/api"
+
+/**
+ * Refuse an API URL on a `*.workers.dev` host: those are the retired pre-`brain.hei.dev`
+ * deployments. Called after flag › env › profile precedence on every request path, never inside
+ * `getProfile`/`redactProfile`, so `whoami`/`logout` still work on a legacy profile and
+ * `brain auth login --api https://brain.hei.dev/api` can repair it.
+ */
+export const assertNonLegacyApiUrl = (apiUrl: string): void => {
+  let host: string
+  try {
+    host = new URL(apiUrl).hostname
+  } catch {
+    return
+  }
+  if (host.endsWith(".workers.dev")) {
+    throw new Error(
+      `${apiUrl} is a retired Brain API URL — run: brain auth login --api https://brain.hei.dev/api`,
+    )
+  }
+}
 
 /** The default profile name when `--profile` / `$BRAIN_PROFILE` is unset. */
 export const DEFAULT_PROFILE = "default"

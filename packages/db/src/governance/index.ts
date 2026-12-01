@@ -19,5 +19,11 @@ export {
   resolveContradiction,
   submitMemoryReview,
 } from "./ops"
-export type { AuditExportResult, AuditRow, BreakGlassFact, PendingDreamReview } from "./store"
-export { GovernanceStore } from "./store"
+export type {
+  AuditCursor,
+  AuditExportResult,
+  AuditRow,
+  BreakGlassFact,
+  PendingDreamReview,
+} from "./store"
+export { formatAuditCursor, GovernanceStore, parseAuditCursor } from "./store"

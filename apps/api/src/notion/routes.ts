@@ -12,8 +12,8 @@
 import {
   consumeNotionOAuthNonce,
   encryptToken,
-  NOTION_REDIRECT_URI,
   notionHandshakeToken,
+  notionRedirectUri,
   parseNotionEvent,
   randomToken,
   resolveNotionWorkspaceFromEnv,
@@ -82,7 +82,7 @@ export const mountNotion = (app: Hono<AppEnv>): void => {
         clientId,
         clientSecret,
         code,
-        redirectUri: NOTION_REDIRECT_URI,
+        redirectUri: notionRedirectUri(c.env),
       })
       // Do NOT auto-persist: stash the (encrypted) grant and require a SAME-PRINCIPAL confirmation
       // via the authenticated dashboard (`confirm_notion_connection`). This blocks the login-CSRF

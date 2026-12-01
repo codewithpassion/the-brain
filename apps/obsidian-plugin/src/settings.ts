@@ -13,7 +13,7 @@ export interface BrainSettings {
 }
 
 export const DEFAULT_SETTINGS: BrainSettings = {
-  apiBaseUrl: "https://brain-api.dominik-fretz.workers.dev",
+  apiBaseUrl: "https://brain.hei.dev/api",
   apiKey: "",
   defaultScope: "",
   brainFolder: "Brain",
@@ -37,7 +37,7 @@ export class BrainSettingTab extends PluginSettingTab {
       .setDesc("URL of your deployed Brain API worker.")
       .addText((text) => {
         text
-          .setPlaceholder("https://brain-api.example.workers.dev")
+          .setPlaceholder("https://brain.hei.dev/api")
           .setValue(this.plugin.settings.apiBaseUrl)
           .onChange(async (value) => {
             this.plugin.settings.apiBaseUrl = value.trim()

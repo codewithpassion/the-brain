@@ -14,7 +14,7 @@
  * tenant-global / null-scope target a restricted member cannot reach) is rejected `403`-style.
  */
 import type { Principal } from "@brain/shared"
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { type ContradictionNote, parseContradictionNote } from "../dream/contradiction"
 import { facts, memoryAudit, memoryReview, memoryUsePolicy } from "../schema"
@@ -72,9 +72,34 @@ export interface AuditExportResult {
   /** Tenant-RELATIVE R2 key the ndjson landed at (never rewritten). */
   r2Key: string | null
   exported: number
-  /** The max `at` exported — the caller persists it as the next sweep's cursor. */
-  cursor: number
+  /** `"<at>:<id>"` of the last row exported — the caller persists it as the next sweep's cursor. */
+  cursor: string
 }
+
+/**
+ * The audit-export position: the `(at, id)` of the last exported row. `id: null` is the legacy
+ * plain-decimal cursor, read as `(at, +infinity)` so it resumes exactly like the old `at > cursor`.
+ */
+export interface AuditCursor {
+  at: number
+  id: string | null
+}
+
+/** Parse `"<at>:<id>"` (or a legacy plain decimal `"<at>"`). Splits on the FIRST colon only. */
+export const parseAuditCursor = (raw: string): AuditCursor => {
+  const colon = raw.indexOf(":")
+  const atText = colon === -1 ? raw : raw.slice(0, colon)
+  const id = colon === -1 ? null : raw.slice(colon + 1)
+  const at = atText.trim() === "" ? Number.NaN : Number(atText)
+  if (!Number.isSafeInteger(at) || id === "") {
+    throw new Error(`invalid audit-export cursor: ${JSON.stringify(raw)}`)
+  }
+  return { at, id }
+}
+
+/** Serialize a cursor; a legacy `(at, +infinity)` cursor stays a plain decimal. */
+export const formatAuditCursor = (cursor: AuditCursor): string =>
+  cursor.id === null ? String(cursor.at) : `${cursor.at}:${cursor.id}`
 
 export class GovernanceStore {
   private readonly db: BrainDrizzle
@@ -390,10 +415,10 @@ export class GovernanceStore {
 
   /**
    * Read new `memory_audit` rows since a cursor (owner/admin only — the audit log is privileged).
-   * Tenant-scoped; ordered by `at` ascending so the export is append-ordered and the returned
-   * cursor is monotonic.
+   * Tenant-scoped; ordered by `(at, id)` and resumed strictly after the compound cursor, so rows
+   * sharing one `at` that straddle a page boundary are each exported exactly once.
    */
-  async readAuditSince(cursor: number, limit = 1000): Promise<AuditRow[]> {
+  async readAuditSince(cursor: AuditCursor, limit = 1000): Promise<AuditRow[]> {
     if (this.p.role !== "owner" && this.p.role !== "admin") {
       throw new Error("audit read denied: requires owner or admin role")
     }
@@ -408,8 +433,18 @@ export class GovernanceStore {
         diff: memoryAudit.diff,
       })
       .from(memoryAudit)
-      .where(and(eq(memoryAudit.tenantId, this.p.tenantId), gt(memoryAudit.at, cursor)))
-      .orderBy(memoryAudit.at)
+      .where(
+        and(
+          eq(memoryAudit.tenantId, this.p.tenantId),
+          cursor.id === null
+            ? gt(memoryAudit.at, cursor.at)
+            : or(
+                gt(memoryAudit.at, cursor.at),
+                and(eq(memoryAudit.at, cursor.at), gt(memoryAudit.id, cursor.id)),
+              ),
+        ),
+      )
+      .orderBy(asc(memoryAudit.at), asc(memoryAudit.id))
       .limit(limit)
   }
 }

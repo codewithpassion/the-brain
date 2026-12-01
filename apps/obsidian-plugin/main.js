@@ -194,7 +194,7 @@ var SearchModal = class extends import_obsidian2.Modal {
 // src/settings.ts
 var import_obsidian3 = require("obsidian");
 var DEFAULT_SETTINGS = {
-  apiBaseUrl: "https://brain-api.dominik-fretz.workers.dev",
+  apiBaseUrl: "https://brain.hei.dev/api",
   apiKey: "",
   defaultScope: "",
   brainFolder: "Brain"
@@ -209,7 +209,7 @@ var BrainSettingTab = class extends import_obsidian3.PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Brain settings" });
     new import_obsidian3.Setting(containerEl).setName("API base URL").setDesc("URL of your deployed Brain API worker.").addText((text) => {
-      text.setPlaceholder("https://brain-api.example.workers.dev").setValue(this.plugin.settings.apiBaseUrl).onChange(async (value) => {
+      text.setPlaceholder("https://brain.hei.dev/api").setValue(this.plugin.settings.apiBaseUrl).onChange(async (value) => {
         this.plugin.settings.apiBaseUrl = value.trim();
         await this.plugin.saveSettings();
       });

@@ -19,6 +19,7 @@ import {
 } from "@brain/shared"
 import { drizzle } from "drizzle-orm/d1"
 import { z } from "zod"
+import { apiBase } from "../api-url"
 import { AuthError } from "../auth/errors"
 import type { BrainBindings } from "../env"
 import {
@@ -28,7 +29,7 @@ import {
 } from "./store"
 
 /** The endpoint clients configure in Remotely Save. */
-const DAV_ENDPOINT = "https://brain-api.dominik-fretz.workers.dev/dav"
+const davEndpoint = (env: BrainBindings): string => `${apiBase(env)}/dav`
 
 // ── Capability guard ──────────────────────────────────────────────────────────
 
@@ -113,7 +114,7 @@ export const createVaultCredentialOp: VaultBoundOp<
     assertAdmin(ctx.principal)
     const db = drizzle(ctx.env.DB)
     const { username, password } = await createVaultCredentialCore(db, ctx.principal, input.label)
-    return { username, password, endpoint: DAV_ENDPOINT }
+    return { username, password, endpoint: davEndpoint(ctx.env) }
   },
 }
 
