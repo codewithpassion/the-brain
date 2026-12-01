@@ -1,0 +1,54 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Test-only config. `@cloudflare/vitest-pool-workers` reads it (vitest.config.ts) and miniflare
+  // emulates the bindings in-process. It is never deployed: there is no account_id, no services,
+  // no triggers, every resource name starts with `brain-test` and every id is a zero placeholder.
+  // The deployable Worker is apps/brain (brain-v2); scripts/v2/guard.ts checks this file's rules.
+  "name": "brain-test-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "brain-test",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../packages/db/drizzle"
+    }
+  ],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "r2_buckets": [{ "binding": "BODIES", "bucket_name": "brain-test-bodies" }],
+  "vars": {
+    "CLERK_FRONTEND_API": "electric-bonefish-70.clerk.accounts.dev",
+    "CLERK_PUBLISHABLE_KEY": "pk_test_ZWxlY3RyaWMtYm9uZWZpc2gtNzAuY2xlcmsuYWNjb3VudHMuZGV2JA",
+    "AI_GATEWAY_ID": "default",
+    "AI_PROVIDER": "@cf",
+    "DASHBOARD_URL": "http://localhost:3001",
+    "API_URL": "http://localhost:8787"
+  },
+  "workflows": [
+    { "name": "brain-test-batch-ingest", "binding": "BATCH_INGEST", "class_name": "BatchIngestWorkflow" },
+    { "name": "brain-test-session-promote", "binding": "SESSION_PROMOTE", "class_name": "SessionPromoteWorkflow" },
+    { "name": "brain-test-entity-extraction", "binding": "ENTITY_EXTRACTION", "class_name": "EntityExtractionWorkflow" },
+    { "name": "brain-test-enumerator", "binding": "ENUMERATOR", "class_name": "EnumeratorWorkflow" },
+    { "name": "brain-test-dream", "binding": "DREAM", "class_name": "DreamWorkflow" }
+  ],
+  "queues": {
+    "producers": [
+      { "binding": "BACKFILL_QUEUE", "queue": "brain-test-backfill" },
+      { "binding": "REEMBED_QUEUE", "queue": "brain-test-reembed" },
+      { "binding": "VAULT_EVENTS_QUEUE", "queue": "brain-test-vault-events" },
+      { "binding": "NOTION_EVENTS_QUEUE", "queue": "brain-test-notion-events" }
+    ],
+    "consumers": [
+      { "queue": "brain-test-backfill", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-test-backfill-dlq" },
+      { "queue": "brain-test-reembed", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-test-reembed-dlq" },
+      { "queue": "brain-test-vault-events", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-test-vault-events-dlq" },
+      { "queue": "brain-test-notion-events", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 1, "retry_delay": 30, "dead_letter_queue": "brain-test-notion-events-dlq" }
+    ]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BRAIN_MCP", "class_name": "BrainMCP" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BrainMCP"] }]
+}

@@ -31,7 +31,9 @@ const MIGRATIONS = readdirSync(migrationsDir)
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.jsonc" },
+      wrangler: { configPath: "./wrangler.test.jsonc" },
+      // Never open a remote proxy session: tests must not reach any real Cloudflare resource.
+      remoteBindings: false,
       // RUN_AI_GATES plumbs the host env var INTO workerd (process.env is not visible inside
       // the worker) so the reranker live-shape gate can opt in; defaults off → visible skip.
       // HB_SERVICE points at the control-plane engine, which does not exist in the test runtime.

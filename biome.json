@@ -85,7 +85,7 @@
   },
   "overrides": [
     {
-      "includes": ["apps/dashboard/src/components/ui/**"],
+      "includes": ["apps/brain/src/components/ui/**"],
       "linter": {
         "rules": {
           "suspicious": { "noExplicitAny": "off" },

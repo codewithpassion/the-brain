@@ -34,31 +34,11 @@
         "wrangler": "^4.104.0",
       },
     },
-    "apps/cli": {
-      "name": "@brain/cli",
-      "version": "0.0.0",
-      "bin": {
-        "brain": "./src/index.ts",
-      },
-      "dependencies": {
-        "@brain/shared": "workspace:*",
-        "@brain/surface": "workspace:*",
-        "@trpc/client": "^11.18.0",
-        "@trpc/server": "^11.18.0",
-        "commander": "^14.0.3",
-        "fflate": "^0.8.3",
-        "zod": "^3.25.76",
-      },
-      "devDependencies": {
-        "@brain/tsconfig": "workspace:*",
-        "@cloudflare/workers-types": "^4.20260530.1",
-        "@types/node": "^22.10.0",
-      },
-    },
-    "apps/dashboard": {
-      "name": "@brain/dashboard",
+    "apps/brain": {
+      "name": "@brain/app",
       "version": "0.0.0",
       "dependencies": {
+        "@brain/api": "workspace:*",
         "@brain/shared": "workspace:*",
         "@clerk/tanstack-react-start": "^1.2.5",
         "@fontsource-variable/hanken-grotesk": "^5.2.5",
@@ -108,6 +88,27 @@
         "unified": "^11.0.5",
         "vite": "^8.0.0",
         "wrangler": "^4.105.0",
+      },
+    },
+    "apps/cli": {
+      "name": "@brain/cli",
+      "version": "0.0.0",
+      "bin": {
+        "brain": "./src/index.ts",
+      },
+      "dependencies": {
+        "@brain/shared": "workspace:*",
+        "@brain/surface": "workspace:*",
+        "@trpc/client": "^11.18.0",
+        "@trpc/server": "^11.18.0",
+        "commander": "^14.0.3",
+        "fflate": "^0.8.3",
+        "zod": "^3.25.76",
+      },
+      "devDependencies": {
+        "@brain/tsconfig": "workspace:*",
+        "@cloudflare/workers-types": "^4.20260530.1",
+        "@types/node": "^22.10.0",
       },
     },
     "apps/obsidian-plugin": {
@@ -248,9 +249,9 @@
 
     "@brain/api": ["@brain/api@workspace:apps/api"],
 
-    "@brain/cli": ["@brain/cli@workspace:apps/cli"],
+    "@brain/app": ["@brain/app@workspace:apps/brain"],
 
-    "@brain/dashboard": ["@brain/dashboard@workspace:apps/dashboard"],
+    "@brain/cli": ["@brain/cli@workspace:apps/cli"],
 
     "@brain/db": ["@brain/db@workspace:packages/db"],
 

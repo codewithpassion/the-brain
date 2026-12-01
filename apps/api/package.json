@@ -6,12 +6,10 @@
   "main": "./src/index.ts",
   "scripts": {
     "check": "biome check . && tsc --noEmit",
-    "deploy": "wrangler deploy",
-    "deploy:staging": "wrangler deploy --env staging",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "vitest run",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types -c wrangler.test.jsonc"
   },
   "dependencies": {
     "@brain/db": "workspace:*",
