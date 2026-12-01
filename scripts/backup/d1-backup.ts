@@ -67,7 +67,14 @@ export const backupD1 = async (
   if (!resume) for (const t of tables) db.run(t.sql)
   log(`tables: ${baseTables.map((t) => t.name).join(", ")}`)
 
-  const q = (n: string) => `"${n.replaceAll('"', '""')}"`
+  // Plain loop instead of String.replaceAll: on 2026-12-01 a long export got "entity_relations"
+  // back from this helper while quoting "backfill_runs" (Bun/JSC), which built an INSERT for the
+  // wrong table. Each table's quoted name is now computed once and every statement is checked.
+  const q = (n: string) => {
+    let out = '"'
+    for (const ch of n) out += ch === '"' ? '""' : ch
+    return `${out}"`
+  }
   const toSqlValue = (v: unknown) => (Array.isArray(v) ? new Uint8Array(v as number[]) : v)
   const counts: Record<string, { remote: number; local: number }> = {}
 
@@ -77,6 +84,8 @@ export const backupD1 = async (
     // same statement prepares fine on a new connection.
     db.close()
     db = new Database(outFile)
+    const qt = q(t.name)
+    if (qt !== `"${t.name}"`) throw new Error(`quoting ${t.name} gave ${qt}`)
     const [{ n: remote }] = (await query(`SELECT COUNT(*) AS n FROM ${q(t.name)}`)) as [{ n: number }]
     const withoutRowid = /WITHOUT\s+ROWID/i.test(t.sql)
     const already = (db.query(`SELECT COUNT(*) AS n FROM ${q(t.name)}`).get() as { n: number }).n
@@ -104,33 +113,40 @@ export const backupD1 = async (
       // One prepared statement per column list, finalized after the batch. Preparing a fresh
       // statement per row and never finalizing it made Bun run a later table's insert against an
       // earlier table (seen on the 2026-12-01 spike read-back after 178k entity_mentions rows).
+      // Plain BEGIN/COMMIT, no db.transaction(callback): on 2026-12-01 the callback ran with a
+      // previous table's values (an INSERT for "chunks" built while copying "documents").
       const stmts = new Map<string, ReturnType<typeof db.prepare>>()
+      db.run("BEGIN")
       try {
-        db.transaction(() => {
-          for (const r of rows) {
-            const { __rid, ...cols } = r
-            const names = Object.keys(cols)
-            const colList = withoutRowid ? names : ["rowid", ...names]
-            const values = (withoutRowid ? [] : [__rid]).concat(names.map((n) => cols[n])).map(toSqlValue)
-            const sql = `INSERT INTO ${q(t.name)} (${colList.map(q).join(",")}) VALUES (${colList.map(() => "?").join(",")})`
-            let stmt = stmts.get(sql)
-            if (!stmt) {
-              try {
-                stmt = db.prepare(sql)
-              } catch (e) {
-                throw new Error(`prepare for ${t.name} failed (${String(e)}); sql: ${sql.slice(0, 200)}`)
-              }
-              stmts.set(sql, stmt)
-            }
+        for (const r of rows) {
+          const { __rid, ...cols } = r
+          const names = Object.keys(cols)
+          const colList = withoutRowid ? names : ["rowid", ...names]
+          const values = (withoutRowid ? [] : [__rid]).concat(names.map((n) => cols[n])).map(toSqlValue)
+          const sql = `INSERT INTO ${qt} (${colList.map(q).join(",")}) VALUES (${colList.map(() => "?").join(",")})`
+          if (!sql.startsWith(`INSERT INTO "${t.name}" (`))
+            throw new Error(`built SQL for ${t.name} names another table: ${sql.slice(0, 80)}`)
+          let stmt = stmts.get(sql)
+          if (!stmt) {
             try {
-              stmt.run(...(values as never[]))
+              stmt = db.prepare(sql)
             } catch (e) {
-              throw new Error(`insert into ${t.name} failed (${String(e)}); columns: ${colList.join(",")}`)
+              throw new Error(`prepare for ${t.name} failed (${String(e)}); sql: ${sql.slice(0, 200)}`)
             }
+            stmts.set(sql, stmt)
           }
-        })()
+          try {
+            stmt.run(...(values as never[]))
+          } catch (e) {
+            throw new Error(`insert into ${t.name} failed (${String(e)}); columns: ${colList.join(",")}`)
+          }
+        }
+        db.run("COMMIT")
+      } catch (e) {
+        db.run("ROLLBACK")
+        throw e
       } finally {
-        for (const s of stmts.values()) s.finalize()
+        for (const st of stmts.values()) st.finalize()
       }
       copied += rows.length
       lastRid = Number(rows.at(-1)?.__rid ?? lastRid)
