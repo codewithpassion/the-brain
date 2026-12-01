@@ -26,6 +26,7 @@ import {
   breakGlassRead,
   CAPTURE_TURN_OP,
   type CaptureTurnRequest,
+  type ChunkTier,
   COMPLETE_INGEST_OP,
   CREATE_SNAPSHOT_OP,
   captureTurn,
@@ -65,6 +66,7 @@ import {
   listPendingReviews,
   listSnapshots,
   listWikiPages,
+  liveChunkTiers,
   MEMORY_FORGET_OP,
   MEMORY_GET_OP,
   MEMORY_HISTORY_OP,
@@ -1195,21 +1197,11 @@ const getDocumentSurfaceOp: SurfaceOp = {
 export const documentTier = async (
   services: ScopedServices,
   documentId: string,
-): Promise<{ visibility?: string; teamId?: string | null; userId?: string | null }> => {
-  const family = await services.db.readIngestFamily(documentId)
-  const tiers = new Map<
-    string,
-    { visibility: string; teamId: string | null; userId: string | null }
-  >()
-  for (const c of family.chunks) {
-    if (c.deletedAt !== null) continue
-    const tier = { visibility: c.visibility, teamId: c.teamId, userId: c.userId }
-    tiers.set(JSON.stringify(tier), tier)
-  }
-  if (tiers.size > 1)
+): Promise<Partial<ChunkTier>> => {
+  const tiers = liveChunkTiers(await services.db.readIngestFamily(documentId))
+  if (tiers.length > 1)
     throw new Error(`document ${documentId}: chunks disagree on the access tier; not re-ingesting`)
-  const [tier] = tiers.values()
-  return tier ?? {}
+  return tiers[0] ?? {}
 }
 
 // ── Reprocess document ────────────────────────────────────────────────────────
