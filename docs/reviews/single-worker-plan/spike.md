@@ -60,3 +60,12 @@ Run from a fresh read-only export (`export-legacy` into `~/backups/the-brain/202
 - `attach-domain`: `brain.hei.dev → brain-v2`, no conflicts. Secrets `CLERK_SECRET_KEY` (dev instance) and a new `DEVICE_FLOW_SECRET`.
 - Checks on `https://brain.hei.dev`: `/api/health` ok; `/` 200; discovery issuer `https://brain.hei.dev` with endpoints under `/api/`; protected resource `https://brain.hei.dev/mcp`; `/api/mcp` 404; unauthenticated `POST /mcp` 401; `/mcpx` 404; `brain-v2.dominik-fretz.workers.dev` 404.
 - Gate S10: the dashboard signs in on `brain.hei.dev` (the first request answered 500 during Clerk's first handshake for that browser; the reload worked) and shows an empty tenant. MCP OAuth on the real host: registration, `/api/authorize` sign-in, consent, code exchange, then `get_stats` and `create_vault_credential` (endpoint `https://brain.hei.dev/api/dav`) on `/mcp`. Clerk needed no allowed-origin change. The sign-in provisioned the test user's org, a membership and one vault credential in D1 `brain-v2`; `precopy-assert` in 6.1 will ask for `reset.sql` before the load.
+
+## Step 6 on production (2026-12-01)
+
+- 6.1: new CLI installed (`~/.local/bin/brain`, refuses `*.workers.dev`). The final export (`~/backups/the-brain/2026-12-01-final`) failed twice inside `d1-backup.ts`: the insert built in the `db.transaction` callback named the previous table. The copy loop now uses explicit BEGIN/COMMIT and checks every statement's table; the third export passed. It matches the morning backup on 34 of 37 tables; `chunks`, `documents` and `memory_audit` grew by one new document's rows. `precopy-assert` asked for `reset.sql` (4 rows from the S10 test sign-in), then passed.
+- 6.2 to 6.4: 30 files, 345,049 rows, loaded in 3 min 16 s; `postload-d1` passed.
+- 6.5: 2,808 of 2,808 objects; `postload-r2` passed (1 orphan body key, already orphaned in the export).
+- 6.6: `vectors-copy` was interrupted when the session ended and resumed from its checkpoint: 24,209 chunks and 17,814 entities upserted and read back, no gaps; `postload-vectors` passed.
+- 6.7: archives cover every audit row; 5 cursors written, no backfill.
+- 6.8: crons `*/5 * * * *` and `0 3 * * *` enabled at 11:46 UTC. The sweeper recovered 3 documents per tick. By 13:32 UTC all 58 copied stuck documents (20 wiki backing docs, 38 transcripts) were `indexed`: 1,287 live roots indexed, 1 failed (already failed in the export), none pending or processing. The queued Dream row became `failure` with `lost dispatch`. Drain time: 1 h 46 min.
