@@ -8,7 +8,9 @@
  *   OR `embedded_at IS NULL`            (never embedded)
  *   OR `updated_at > embedded_at`       (content changed since last embed — staleness)
  *   OR `embedding_dims != EMBEDDING_DIMS` (foreign dimension)
- * …and `deleted_at IS NULL`.
+ * …and `deleted_at IS NULL`, and its document is not `pending`, `processing` or `failed` (ruling 40:
+ * a chunk the ingest run or the sweeper still owns, or a failed document's leftovers, are not
+ * re-embedded behind the owner's back).
  *
  * CRITICAL (invariant 12 coverage): these reads are VISIBILITY-AGNOSTIC. The migration must re-
  * embed EVERY stale chunk in the tenant — `private` and `team` included — so it deliberately does
@@ -19,7 +21,7 @@
  */
 import type { Principal } from "@brain/shared"
 import { EMBEDDING_DIMS, EMBEDDING_MODEL } from "@brain/shared"
-import { and, eq, gt, isNull, ne, or } from "drizzle-orm"
+import { and, eq, gt, isNull, ne, or, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { chunks } from "../schema"
 import type { BrainDrizzle } from "../scoped/db"
@@ -56,6 +58,7 @@ export class ReembedStore {
     return and(
       eq(chunks.tenantId, this.p.tenantId), // forced — never crosses tenants
       isNull(chunks.deletedAt),
+      sql`NOT EXISTS (SELECT 1 FROM documents AS d WHERE d.id = ${chunks.documentId} AND d.tenant_id = ${chunks.tenantId} AND d.status IN ('pending', 'processing', 'failed'))`,
       or(
         ne(chunks.embeddingModel, EMBEDDING_MODEL),
         isNull(chunks.embeddedAt),

@@ -44,6 +44,12 @@ export const documents = sqliteTable(
     createdAt: text("created_at"),
     updatedAt: text("updated_at"),
     deletedAt: text("deleted_at"), // soft-delete; search and listDocuments filter deleted_at IS NULL
+    // Ingest recovery (ruling 40): the run that owns this document's ingest. Fenced writes check it,
+    // and the sweeper redispatches only when the recorded owner is provably not live.
+    ingestWorkflowId: text("ingest_workflow_id"),
+    ingestPayload: text("ingest_payload"), // JSON BatchIngestParams the owner was claimed with
+    ingestAttempts: integer("ingest_attempts").notNull().default(0), // sweeper redispatch count
+    ingestError: text("ingest_error"), // why the last ingest ended `failed`
   },
   (t) => [
     uniqueIndex("ux_documents_tenant_fp").on(t.tenantId, t.scope, t.fingerprint), // dedup backstop

@@ -5,13 +5,15 @@
  * catalog's inline fallback (which skips entity extraction). All steps use the frozen
  * `ScopedServices` chokepoints; no raw binding is ever touched here.
  *
- * Steps:
- *   1. status → processing
- *   2. read body from R2 → extract markdown
- *   3. chunk + part plan (oversized docs: each part materialized as its own `documents` row)
- *   4. insert chunks (tenant_id forced, FTS5 shadow via DB triggers)
- *   5. embed → vectorize upsert → mark embedded
- *   6. finalize → indexed (D1 preview only; body stays in R2)
+ * The pipeline is split into plain phase functions (ruling 40), each fenced on the run's owner:
+ *   - claim (`ScopedDB.claimIngest`): record the owner + payload, status → processing
+ *   - `planAndInsertChunks`: read R2 → markdown → chunk + part plan → reuse or insert rows
+ *   - `embedBatch`: embed ≤ EMBED_BATCH_SIZE chunks → one `upsertBatch` → mark embedded
+ *   - `finalizeParts`: every part → indexed (D1 preview only; body stays in R2)
+ *   - `markFailed`: root + parts → failed with `ingest_error`
+ * `runBatchIngestCore` runs them in sequence under an `inline-<uuid>` owner; `runSteppedIngest`
+ * runs them one per durable step for `BatchIngestWorkflow`. A run that lost its claim to a newer
+ * owner writes nothing and ends quietly.
  */
 import {
   type ChunkPart,
@@ -22,7 +24,8 @@ import {
   toMarkdown,
   UnsupportedContentTypeError,
 } from "@brain/ingest"
-import { EMBED_BATCH_SIZE, EMBEDDING_MODEL } from "@brain/shared"
+import { EMBED_BATCH_SIZE, EMBEDDING_DIMS, EMBEDDING_MODEL } from "@brain/shared"
+import type { IngestFamily } from "./scoped/db"
 import type { ScopedServices } from "./services"
 
 /** Per-document ingestion references — R2 keys only (cap-safe), never an inline body. */
@@ -54,13 +57,42 @@ export interface BatchIngestParams {
 export interface BatchIngestResult {
   documentId: string
   chunkCount: number
-  status: "indexed" | "failed"
+  /** `superseded`: a newer owner claimed the document mid-run, so this run wrote nothing more. */
+  status: "indexed" | "failed" | "superseded"
   /**
    * Child part `documents` ids materialized for an oversized split (§4.3), empty otherwise. The
    * caller runs KG entity extraction over these too, so a split doc's overflow chunks aren't
    * skipped (extraction is keyed per documentId).
    */
   partDocumentIds: string[]
+}
+
+/** One finalized part as the chunk step plans it: ids and counts only, never a body. */
+export interface IngestPartPlan {
+  documentId: string
+  partIndex: number
+  chunkCount: number
+  /** `markdown_preview` for the part (bounded by `MARKDOWN_PREVIEW_MAX`). */
+  preview: string
+}
+
+/**
+ * The chunk step's output. It stays far below the 1 MiB step-output cap: part ids, counts,
+ * previews and the ids of the chunks that still need embedding.
+ */
+export type IngestPlan =
+  | { kind: "not-owner" }
+  | { kind: "failed"; reason: "missing-body" | "unsupported" | "empty"; error: string }
+  | { kind: "planned"; parts: IngestPartPlan[]; embedChunkIds: string[]; chunkCount: number }
+
+/** Retry policy for every `BatchIngestWorkflow` step (about 8 minutes worst case per step). */
+export const INGEST_STEP_CONFIG = {
+  retries: { limit: 5, delay: "15 seconds", backoff: "exponential" },
+} as const
+
+/** The slice of `WorkflowStep` the stepped ingest needs (a fake in tests, the real step at deploy). */
+export interface IngestStep {
+  do<T>(name: string, config: typeof INGEST_STEP_CONFIG, callback: () => Promise<T>): Promise<T>
 }
 
 const chunkId = (documentId: string, chunkIndex: number): string => `${documentId}:${chunkIndex}`
@@ -76,66 +108,103 @@ const parseTags = (raw: string | null | undefined): string[] => {
   }
 }
 
+const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** A planned chunk row before insert. */
+interface PlannedChunk {
+  id: string
+  documentId: string
+  chunkIndex: number
+  content: string
+  headingPath: string | null
+  tokenCount: number
+  scope: string | null
+  teamId: string | null
+  userId: string | null
+  visibility: string
+  path: string | null
+}
+
 /**
- * Core ingest pipeline (steps 1–6 above, no entity extraction). Returns `{ status: "indexed" }`
- * on success or `{ status: "failed" }` when the body is empty/unsupported.
+ * True when the existing family can be kept as is: every live child sits on a planned part slug,
+ * no planned child slug is held by a soft-deleted row, and every existing chunk id is planned with
+ * the same content and tier. Anything else means the family must be rebuilt from scratch.
  */
-export const runBatchIngestCore = async (
+const familyMatchesPlan = (
+  family: IngestFamily,
+  baseSlug: string,
+  partCount: number,
+  planned: Map<string, PlannedChunk>,
+): boolean => {
+  const plannedSlugs = new Set<string>()
+  for (let i = 1; i < partCount; i++) plannedSlugs.add(`${baseSlug}-p${i}`)
+  for (const child of family.children) {
+    if (child.deletedAt !== null || !plannedSlugs.has(child.slug)) return false
+  }
+  for (const row of family.chunks) {
+    const want = planned.get(row.id)
+    if (
+      want === undefined ||
+      row.deletedAt !== null ||
+      row.content !== want.content ||
+      row.visibility !== want.visibility ||
+      row.teamId !== want.teamId ||
+      row.userId !== want.userId ||
+      row.scope !== want.scope
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Phase `chunk`: check ownership, read R2, chunk and plan parts, then reuse or (re)build the rows.
+ * An existing child part is reused by its slug `${baseSlug}-pN`, and an existing chunk row that
+ * matches the plan is reused; one already embedded with the current model is not embedded again.
+ * If any existing row differs, the family's chunks, vectors, child rows and KG mentions are
+ * removed (as supersede does) and fresh rows are inserted. Empty, unsupported or missing input is
+ * returned as `failed`, never thrown, so a Workflow step does not retry it.
+ */
+export const planAndInsertChunks = async (
   services: ScopedServices,
   params: BatchIngestParams,
-): Promise<BatchIngestResult> => {
+  owner: string,
+): Promise<IngestPlan> => {
   const { documentId } = params
+  if (!(await services.db.ownsIngest(documentId, owner))) return { kind: "not-owner" }
 
-  // 1. status → processing.
-  await services.db.updateDocumentStatus(documentId, { status: "processing" })
-
-  // 2. extract → markdown.
   const obj = await services.blobs.get(params.r2Key)
   if (obj === null) {
-    await services.db.updateDocumentStatus(documentId, { status: "failed" })
-    throw new Error(`ingest: body not found in R2 at "${params.r2Key}"`)
+    return {
+      kind: "failed",
+      reason: "missing-body",
+      error: `ingest: body not found in R2 at "${params.r2Key}"`,
+    }
   }
   const raw = await obj.text()
-
   let markdown: string
   try {
     markdown = toMarkdown(raw, params.contentType)
   } catch (err) {
     if (err instanceof UnsupportedContentTypeError) {
-      await services.db.updateDocumentStatus(documentId, { status: "failed" })
+      return { kind: "failed", reason: "unsupported", error: err.message }
     }
     throw err
   }
-
   if (markdown.trim().length === 0) {
-    await services.db.updateDocumentStatus(documentId, { status: "failed" })
-    return { documentId, chunkCount: 0, status: "failed", partDocumentIds: [] }
+    return { kind: "failed", reason: "empty", error: "ingest: document body is empty" }
   }
 
-  // 3. chunk + part plan (§4.3). An oversized doc splits into parts that each honor
-  // MAX_CHUNKS_PER_DOC / MAX_BODY_BYTES; each part becomes its OWN `documents` row instead of
-  // cramming everything into one. A single-part doc keeps the original document unchanged.
+  // Chunk + part plan (§4.3). An oversized doc splits into parts that each honor
+  // MAX_CHUNKS_PER_DOC / MAX_BODY_BYTES; each part becomes its OWN `documents` row.
   const docChunks = chunkDocument(markdown, { contentType: params.contentType })
   const parts = planParts(docChunks, params.partLimits)
-  const owners = await resolvePartOwners(services, params, documentId, parts)
+  const parent = await services.db.getDocumentById(documentId)
+  const baseSlug = parent?.slug ?? documentId
 
-  // 4. insert chunks per part — each part's chunks are re-indexed 0..m-1 under its own document
-  // (path mirrored from the parent document's path). Accumulated flat for the shared embed loop.
-  const chunkRows: {
-    id: string
-    documentId: string
-    chunkIndex: number
-    content: string
-    headingPath: string | null
-    tokenCount: number
-    scope: string | null
-    teamId: string | null
-    userId: string | null
-    visibility: string
-    path: string | null
-  }[] = []
-  for (const { documentId: partDocId, part } of owners) {
-    const rows = docChunks.slice(part.chunkStart, part.chunkEnd).map((chunk, index) => ({
+  const rowsFor = (partDocId: string, part: ChunkPart): PlannedChunk[] =>
+    docChunks.slice(part.chunkStart, part.chunkEnd).map((chunk, index) => ({
       id: chunkId(partDocId, index),
       documentId: partDocId,
       chunkIndex: index,
@@ -148,60 +217,276 @@ export const runBatchIngestCore = async (
       visibility: params.visibility ?? "world",
       path: params.path ?? null,
     }))
-    await services.db.insertChunks(rows)
-    chunkRows.push(...rows)
+
+  // Plan rows against the parts that already have a row: the root, plus live children by slug.
+  let family = await services.db.readIngestFamily(documentId)
+  const childBySlug = new Map(
+    family.children.filter((c) => c.deletedAt === null).map((c) => [c.slug, c.id]),
+  )
+  const knownOwner = (part: ChunkPart): string | undefined =>
+    part.partIndex === 0 ? documentId : childBySlug.get(`${baseSlug}-p${part.partIndex}`)
+  const planned = new Map<string, PlannedChunk>()
+  for (const part of parts) {
+    const partDocId = knownOwner(part)
+    if (partDocId === undefined) continue
+    for (const row of rowsFor(partDocId, part)) planned.set(row.id, row)
   }
 
-  // 5. embed → vectorize upsert → mark embedded (across every part's chunks).
-  const embeddedAt = new Date().toISOString()
-  for (let i = 0; i < chunkRows.length; i += EMBED_BATCH_SIZE) {
-    const batch = chunkRows.slice(i, i + EMBED_BATCH_SIZE)
-    const vectors = await services.ai.embedForIndex(batch.map((row) => row.content))
-    for (let j = 0; j < batch.length; j++) {
-      const row = batch[j]
-      const values = vectors[j]
-      if (row === undefined || values === undefined) continue
-      await services.vectors.upsert({
-        id: row.id,
-        values,
-        scope: row.scope,
-        teamId: row.teamId,
-        visibility: row.visibility,
-        embeddingModel: EMBEDDING_MODEL,
-      })
-      await services.db.updateChunkEmbedding(row.id, {
-        embeddingModel: EMBEDDING_MODEL,
-        embeddedAt,
+  if (!familyMatchesPlan(family, baseSlug, parts.length, planned)) {
+    const { chunkIds, partDocumentIds } = await services.db.hardDeleteDocumentChunks(documentId)
+    if (chunkIds.length > 0) await services.vectors.deleteVectors(chunkIds)
+    if (partDocumentIds.length > 0 || chunkIds.length > 0) {
+      await services.graph.clearExtractionForFamily([documentId, ...partDocumentIds])
+    }
+    family = { children: [], chunks: [] }
+  }
+
+  const owners = await resolvePartOwners(services, params, documentId, parts, family)
+  const existing = new Map(family.chunks.map((row) => [row.id, row]))
+  const embedChunkIds: string[] = []
+  const partPlans: IngestPartPlan[] = []
+  let chunkCount = 0
+  for (const { documentId: partDocId, part } of owners) {
+    const rows = rowsFor(partDocId, part)
+    await services.db.insertChunks(rows.filter((row) => !existing.has(row.id)))
+    for (const row of rows) {
+      const prior = existing.get(row.id)
+      const embedded =
+        prior !== undefined && prior.embeddedAt !== null && prior.embeddingModel === EMBEDDING_MODEL
+      if (!embedded) embedChunkIds.push(row.id)
+    }
+    chunkCount += rows.length
+    const partText = rows.map((row) => row.content).join("\n\n")
+    partPlans.push({
+      documentId: partDocId,
+      partIndex: part.partIndex,
+      chunkCount: part.chunkCount,
+      preview: partDocId === documentId ? markdownPreview(markdown) : markdownPreview(partText),
+    })
+  }
+  return { kind: "planned", parts: partPlans, embedChunkIds, chunkCount }
+}
+
+/**
+ * Phase `embed-<i>`: embed one batch of chunk ids and upsert the vectors in ONE call. Ownership is
+ * checked before inference and again right before the upsert; the fenced D1 write also touches
+ * the root's `updated_at` (the run's heartbeat). Each chunk must get one EMBEDDING_DIMS vector, or
+ * the step throws and retries. Vectors never cross a step boundary. Returns false when a newer
+ * owner holds the document (nothing was written).
+ */
+export const embedBatch = async (
+  services: ScopedServices,
+  rootId: string,
+  owner: string,
+  chunkIds: string[],
+): Promise<boolean> => {
+  if (!(await services.db.ownsIngest(rootId, owner))) return false
+  const byId = new Map((await services.db.readChunksForEmbed(chunkIds)).map((r) => [r.id, r]))
+  const rows = chunkIds.flatMap((id) => {
+    const row = byId.get(id)
+    return row === undefined ? [] : [row]
+  })
+  const vectors = rows.length > 0 ? await services.ai.embedForIndex(rows.map((r) => r.content)) : []
+  if (vectors.length !== rows.length || vectors.some((v) => v.length !== EMBEDDING_DIMS)) {
+    throw new Error(
+      `ingest: expected ${rows.length} vectors of ${EMBEDDING_DIMS} values, got ${vectors.length}`,
+    )
+  }
+  if (!(await services.db.ownsIngest(rootId, owner))) return false
+  await services.vectors.upsertBatch(
+    rows.map((row, i) => ({
+      id: row.id,
+      values: vectors[i] ?? [],
+      scope: row.scope,
+      teamId: row.teamId,
+      visibility: row.visibility,
+      embeddingModel: EMBEDDING_MODEL,
+    })),
+  )
+  return services.db.updateChunkEmbeddings(
+    rows.map((row) => row.id),
+    rootId,
+    owner,
+    { embeddingModel: EMBEDDING_MODEL, embeddedAt: new Date().toISOString() },
+  )
+}
+
+/**
+ * Phase `finalize`: every part → `indexed` with its preview and chunk count, `ingest_error`
+ * cleared. Children first and the root last, so a root reads `indexed` only once its parts are.
+ * The root always records its part identity (0/N when split, null/null when not) so a
+ * split→unsplit supersede doesn't leave stale values. Returns false when a newer owner holds it.
+ */
+export const finalizeParts = async (
+  services: ScopedServices,
+  rootId: string,
+  owner: string,
+  parts: IngestPartPlan[],
+): Promise<boolean> => {
+  const ingestedAt = new Date().toISOString()
+  const split = parts.length > 1
+  const ordered = [...parts].sort(
+    (a, b) => Number(a.documentId === rootId) - Number(b.documentId === rootId),
+  )
+  for (const part of ordered) {
+    const isRoot = part.documentId === rootId
+    const landed = await services.db.fencedUpdateDocuments([part.documentId], rootId, owner, {
+      status: "indexed",
+      markdownPreview: part.preview,
+      chunkCount: part.chunkCount,
+      ingestedAt,
+      ingestError: null,
+      ...(isRoot ? { partIndex: split ? 0 : null, partCount: split ? parts.length : null } : {}),
+    })
+    if (!landed) return false
+  }
+  return true
+}
+
+/** Phase `mark-failed`: root and its live parts → `failed` with `ingest_error`, fenced. */
+export const markFailed = async (
+  services: ScopedServices,
+  rootId: string,
+  owner: string,
+  error: string,
+): Promise<boolean> => {
+  const { children } = await services.db.readIngestFamily(rootId)
+  const parts = children.filter((c) => c.deletedAt === null).map((c) => c.id)
+  return services.db.markIngestFailed([rootId, ...parts], rootId, owner, error)
+}
+
+/**
+ * Inline ingest (local runs, the surface fallback and the `apps/api` suite): claims under
+ * `inline-<uuid>` and runs the phases in sequence, with no entity extraction. Returns `indexed`,
+ * `failed` for an empty body, or `superseded` when a newer owner took over. A missing body or
+ * an unsupported content type marks the document failed and throws, as it always has; any other
+ * error marks it failed and is rethrown.
+ */
+export const runBatchIngestCore = async (
+  services: ScopedServices,
+  params: BatchIngestParams,
+): Promise<BatchIngestResult> => {
+  const { documentId } = params
+  const owner = `inline-${crypto.randomUUID()}`
+  const result = (status: BatchIngestResult["status"]): BatchIngestResult => ({
+    documentId,
+    chunkCount: 0,
+    status,
+    partDocumentIds: [],
+  })
+  await services.db.claimIngest(documentId, owner, params)
+  let plan: IngestPlan
+  try {
+    plan = await planAndInsertChunks(services, params, owner)
+  } catch (err) {
+    await markFailed(services, documentId, owner, errorMessage(err))
+    throw err
+  }
+  if (plan.kind === "not-owner") return result("superseded")
+  if (plan.kind === "failed") {
+    await markFailed(services, documentId, owner, plan.error)
+    if (plan.reason === "unsupported") throw new UnsupportedContentTypeError(params.contentType)
+    if (plan.reason === "missing-body") throw new Error(plan.error)
+    return result("failed")
+  }
+  try {
+    for (let i = 0; i < plan.embedChunkIds.length; i += EMBED_BATCH_SIZE) {
+      const batch = plan.embedChunkIds.slice(i, i + EMBED_BATCH_SIZE)
+      if (!(await embedBatch(services, documentId, owner, batch))) return result("superseded")
+    }
+    if (!(await finalizeParts(services, documentId, owner, plan.parts))) {
+      return result("superseded")
+    }
+    return {
+      documentId,
+      chunkCount: plan.chunkCount,
+      status: "indexed",
+      partDocumentIds: plan.parts.map((p) => p.documentId).filter((id) => id !== documentId),
+    }
+  } catch (err) {
+    await markFailed(services, documentId, owner, errorMessage(err))
+    throw err
+  }
+}
+
+/**
+ * The stepped ingest `BatchIngestWorkflow` runs: `claim`, `chunk`, one `embed-<i>` per batch of
+ * EMBED_BATCH_SIZE chunk ids (sliced from the cached `chunk` output, never re-queried), `finalize`,
+ * then `extract-<docId>` for the root and each part unless `skipEntityExtraction`. `owner` is the
+ * Workflow instance id. When `chunk`, an `embed-<i>` or `finalize` fails for good, or the input is
+ * empty or unsupported, `mark-failed` records the error on the root and its parts and the run
+ * ends. A lost ownership check ends it quietly: a newer owner exists. `extract` is non-fatal.
+ */
+export const runSteppedIngest = async (
+  services: ScopedServices,
+  params: BatchIngestParams,
+  owner: string,
+  step: IngestStep,
+  extract?: (documentId: string) => Promise<unknown>,
+): Promise<BatchIngestResult> => {
+  const { documentId } = params
+  const result = (status: BatchIngestResult["status"]): BatchIngestResult => ({
+    documentId,
+    chunkCount: 0,
+    status,
+    partDocumentIds: [],
+  })
+  await step.do("claim", INGEST_STEP_CONFIG, () =>
+    services.db.claimIngest(documentId, owner, params),
+  )
+
+  let failure = ""
+  let planned: Extract<IngestPlan, { kind: "planned" }> | null = null
+  try {
+    const plan = await step.do("chunk", INGEST_STEP_CONFIG, () =>
+      planAndInsertChunks(services, params, owner),
+    )
+    if (plan.kind === "not-owner") return result("superseded")
+    if (plan.kind === "failed") {
+      failure = plan.error
+    } else {
+      for (let i = 0; i * EMBED_BATCH_SIZE < plan.embedChunkIds.length; i++) {
+        const batch = plan.embedChunkIds.slice(i * EMBED_BATCH_SIZE, (i + 1) * EMBED_BATCH_SIZE)
+        const owned = await step.do(`embed-${i}`, INGEST_STEP_CONFIG, () =>
+          embedBatch(services, documentId, owner, batch),
+        )
+        if (!owned) return result("superseded")
+      }
+      const done = await step.do("finalize", INGEST_STEP_CONFIG, () =>
+        finalizeParts(services, documentId, owner, plan.parts),
+      )
+      if (!done) return result("superseded")
+      planned = plan
+    }
+  } catch (err) {
+    failure = errorMessage(err)
+  }
+
+  if (planned === null) {
+    await step.do("mark-failed", INGEST_STEP_CONFIG, () =>
+      markFailed(services, documentId, owner, failure),
+    )
+    return result("failed")
+  }
+
+  const partDocumentIds = planned.parts.map((p) => p.documentId).filter((id) => id !== documentId)
+  if (extract !== undefined && params.skipEntityExtraction !== true) {
+    for (const docId of [documentId, ...partDocumentIds]) {
+      await step.do(`extract-${docId}`, INGEST_STEP_CONFIG, async () => {
+        await extract(docId).catch((err: unknown) => {
+          console.error("entity-extraction failed for", docId, err)
+        })
+        return true
       })
     }
   }
-
-  // 6. finalize each part → indexed, with its own preview + chunkCount. The root ALWAYS records
-  // its part identity (0/N when split, cleared to null/null when not) so a supersede that goes
-  // split→unsplit doesn't leave stale part_index/part_count; children got theirs at insert.
-  const split = owners.length > 1
-  for (const { documentId: partDocId, part } of owners) {
-    const isRoot = partDocId === documentId
-    const partText = docChunks
-      .slice(part.chunkStart, part.chunkEnd)
-      .map((chunk) => chunk.content)
-      .join("\n\n")
-    await services.db.updateDocumentStatus(partDocId, {
-      status: "indexed",
-      markdownPreview: isRoot ? markdownPreview(markdown) : markdownPreview(partText),
-      chunkCount: part.chunkCount,
-      ingestedAt: embeddedAt,
-      ...(isRoot ? { partIndex: split ? 0 : null, partCount: split ? owners.length : null } : {}),
-    })
-  }
-
-  const partDocumentIds = owners.map((o) => o.documentId).filter((id) => id !== documentId)
-  return { documentId, chunkCount: chunkRows.length, status: "indexed", partDocumentIds }
+  return { documentId, chunkCount: planned.chunkCount, status: "indexed", partDocumentIds }
 }
 
 /**
  * Resolve each planned `ChunkPart` to the `documents` row that owns its chunks (§4.3). Part 0
- * reuses the original `documentId`; each additional part is materialized as a child row
+ * reuses the original `documentId`; each additional part reuses a live child found by its slug
+ * `${baseSlug}-pN` (a retried chunk step), else is materialized as a child row
  * (`parent_document_id` + `part_index` + `part_count`) inheriting the parent's scope/team/path.
  * A single-part doc returns just the original — no child rows, behaviour unchanged.
  */
@@ -210,6 +495,7 @@ const resolvePartOwners = async (
   params: BatchIngestParams,
   documentId: string,
   parts: ChunkPart[],
+  family: IngestFamily,
 ): Promise<{ documentId: string; part: ChunkPart }[]> => {
   if (parts.length <= 1) {
     const only = parts[0]
@@ -221,14 +507,23 @@ const resolvePartOwners = async (
   // Children inherit the parent's tags so the search tag-filter (which matches on documents.tags)
   // includes a child part's chunks; path is likewise inherited (see below).
   const baseTags = parseTags(parent?.tags)
+  const liveChildren = new Map(
+    family.children.filter((c) => c.deletedAt === null).map((c) => [c.slug, c.id]),
+  )
   const owners: { documentId: string; part: ChunkPart }[] = []
   for (const part of parts) {
     if (part.partIndex === 0) {
       owners.push({ documentId, part })
       continue
     }
+    const slug = `${baseSlug}-p${part.partIndex}`
+    const reused = liveChildren.get(slug)
+    if (reused !== undefined) {
+      owners.push({ documentId: reused, part })
+      continue
+    }
     const childId = await services.db.insertDocument({
-      slug: `${baseSlug}-p${part.partIndex}`,
+      slug,
       fingerprint: `${baseFingerprint}-p${part.partIndex}`,
       title: parent?.title ?? null,
       contentType: params.contentType,

@@ -141,6 +141,21 @@ export class ScopedVectorize {
    * fields the metadata indexes and the re-embed migration read.
    */
   async upsert(vector: ScopedUpsert): Promise<void> {
+    await this.index.upsert([this.stamp(vector)])
+  }
+
+  /**
+   * Upsert a batch of vectors in ONE `index.upsert` call (ruling 40), stamped exactly like
+   * `upsert`. The ingest embed step sends at most `EMBED_BATCH_SIZE` (50) per call, so a
+   * transient Vectorize error retries one batch rather than one vector at a time.
+   */
+  async upsertBatch(vectors: ScopedUpsert[]): Promise<void> {
+    if (vectors.length === 0) return
+    await this.index.upsert(vectors.map((vector) => this.stamp(vector)))
+  }
+
+  /** The namespaced, metadata-stamped vector both upsert paths send. */
+  private stamp(vector: ScopedUpsert): VectorizeVector {
     const metadata: Record<string, VectorizeVectorMetadata> = {
       tenant_id: this.p.tenantId,
       visibility: vector.visibility,
@@ -148,8 +163,6 @@ export class ScopedVectorize {
     }
     if (vector.scope != null) metadata.scope = vector.scope
     if (vector.teamId != null) metadata.team_id = vector.teamId
-    await this.index.upsert([
-      { id: vector.id, values: vector.values, namespace: this.p.tenantId, metadata },
-    ])
+    return { id: vector.id, values: vector.values, namespace: this.p.tenantId, metadata }
   }
 }

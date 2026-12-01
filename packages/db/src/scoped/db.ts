@@ -227,6 +227,37 @@ export interface ScopedFact {
   source: string
 }
 
+/** A fenced document patch (ruling 40): the status patch plus the recorded ingest error. */
+export interface FencedDocumentPatch extends UpdateDocumentStatusInput {
+  ingestError?: string | null
+}
+
+/** A chunk as the ingest embed step needs it (visibility-agnostic, write path only). */
+export interface ChunkForEmbed {
+  id: string
+  content: string
+  scope: string | null
+  teamId: string | null
+  visibility: string
+}
+
+/** A root's split family as the ingest chunk step sees it (soft-deleted rows included). */
+export interface IngestFamily {
+  children: { id: string; slug: string; partIndex: number | null; deletedAt: string | null }[]
+  chunks: {
+    id: string
+    documentId: string
+    content: string
+    scope: string | null
+    teamId: string | null
+    userId: string | null
+    visibility: string
+    embeddedAt: string | null
+    embeddingModel: string
+    deletedAt: string | null
+  }[]
+}
+
 /** A document row after the scoped read (documents have NO visibility column). */
 export interface ScopedDocument {
   id: string
@@ -934,6 +965,258 @@ export class ScopedDB {
       targetId: documentId,
       diff: JSON.stringify({ status: patch.status }),
     })
+  }
+
+  // ── INGEST OWNERSHIP (ruling 40) ──────────────────────────────────────────
+  //
+  // The owner lives only on the ROOT document (`ingest_workflow_id`); split parts are fenced
+  // through it. Every fenced write adds `EXISTS (root row with this owner)`, so a run that lost
+  // its claim to a newer one writes nothing. Owner ids are unique per claim (a Workflow instance
+  // id, `inline-<uuid>`, or `sweep-<docId>-<n>` won by a conditional update), so "did my write
+  // land" is answered by re-reading ownership after the batch: ownership only ever moves forward.
+
+  /** The fence predicate: the root still records `owner`. */
+  private ingestFence(rootId: string, owner: string): SQL {
+    return sql`EXISTS (SELECT 1 FROM documents AS fence WHERE fence.id = ${rootId} AND fence.tenant_id = ${this.p.tenantId} AND fence.ingest_workflow_id = ${owner})`
+  }
+
+  /**
+   * Claim a document's ingest for `owner` (last writer wins): records the owner and the payload it
+   * was claimed with, sets `processing`, and touches `updated_at`. Audited in-batch.
+   */
+  async claimIngest(documentId: string, owner: string, payload: object): Promise<void> {
+    const update = this.db
+      .update(documents)
+      .set({
+        ingestWorkflowId: owner,
+        ingestPayload: JSON.stringify(payload),
+        status: "processing",
+        updatedAt: new Date().toISOString(),
+      })
+      .where(and(eq(documents.id, documentId), eq(documents.tenantId, this.p.tenantId)))
+    await this.batchWithAudit([update], {
+      action: "document.ingestClaim",
+      targetId: documentId,
+      diff: JSON.stringify({ owner }),
+    })
+  }
+
+  /** True when the root document still records `owner` as its ingest owner. */
+  async ownsIngest(rootId: string, owner: string): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: documents.id })
+      .from(documents)
+      .where(
+        and(
+          eq(documents.id, rootId),
+          eq(documents.tenantId, this.p.tenantId),
+          eq(documents.ingestWorkflowId, owner),
+        ),
+      )
+      .limit(1)
+    return rows.length > 0
+  }
+
+  /**
+   * Sweeper claim: hand the root to `newOwner` and record `attempts`, ONLY if it still holds
+   * `observedOwner` (null-safe) and is a live `pending`/`processing` row. `updated_at` is left
+   * alone so `syncBackingDoc` still sees the doc as stuck. The win is decided by the UPDATE's
+   * changed rows (`.returning()`), so two overlapping sweeps cannot both claim; the audit row is
+   * written after a win.
+   */
+  async sweepClaimIngest(
+    documentId: string,
+    observedOwner: string | null,
+    newOwner: string,
+    attempts: number,
+  ): Promise<boolean> {
+    if (this.p.readOnly) throw new Error("write denied: read-only principal")
+    const won = await this.db
+      .update(documents)
+      .set({ ingestWorkflowId: newOwner, ingestAttempts: attempts })
+      .where(
+        and(
+          eq(documents.id, documentId),
+          eq(documents.tenantId, this.p.tenantId),
+          isNull(documents.deletedAt),
+          inArray(documents.status, ["pending", "processing"]),
+          sql`${documents.ingestWorkflowId} IS ${observedOwner}`,
+        ),
+      )
+      .returning({ id: documents.id })
+    if (won.length === 0) return false
+    await this.batchWithAudit([], {
+      action: "document.ingestSweepClaim",
+      targetId: documentId,
+      diff: JSON.stringify({ from: observedOwner, owner: newOwner, attempts }),
+    })
+    return true
+  }
+
+  /**
+   * Fenced status patch over `docIds` (the root and/or its parts). Writes nothing, not even an
+   * audit row, when `owner` no longer holds the root. Returns whether the write landed.
+   */
+  async fencedUpdateDocuments(
+    docIds: string[],
+    rootId: string,
+    owner: string,
+    patch: FencedDocumentPatch,
+  ): Promise<boolean> {
+    if (docIds.length === 0 || !(await this.ownsIngest(rootId, owner))) return false
+    const update = this.db
+      .update(documents)
+      .set({
+        status: patch.status,
+        ...(patch.markdownPreview !== undefined ? { markdownPreview: patch.markdownPreview } : {}),
+        ...(patch.chunkCount !== undefined ? { chunkCount: patch.chunkCount } : {}),
+        ...(patch.bodyR2Key !== undefined ? { bodyR2Key: patch.bodyR2Key } : {}),
+        ...(patch.ingestedAt !== undefined ? { ingestedAt: patch.ingestedAt } : {}),
+        ...(patch.partIndex !== undefined ? { partIndex: patch.partIndex } : {}),
+        ...(patch.partCount !== undefined ? { partCount: patch.partCount } : {}),
+        ...(patch.ingestError !== undefined ? { ingestError: patch.ingestError } : {}),
+        updatedAt: new Date().toISOString(),
+      })
+      .where(
+        and(
+          inArray(documents.id, docIds),
+          eq(documents.tenantId, this.p.tenantId),
+          this.ingestFence(rootId, owner),
+        ),
+      )
+    await this.batchWithAudit([update], {
+      action: "document.status",
+      targetId: rootId,
+      diff: JSON.stringify({ status: patch.status, docs: docIds.length, owner }),
+    })
+    return this.ownsIngest(rootId, owner)
+  }
+
+  /**
+   * Fenced: mark `chunkIds` embedded and touch the root's `updated_at` (the run's heartbeat) in
+   * one audited batch. Returns whether the write landed.
+   */
+  async updateChunkEmbeddings(
+    chunkIds: string[],
+    rootId: string,
+    owner: string,
+    patch: UpdateChunkEmbeddingInput,
+  ): Promise<boolean> {
+    if (!(await this.ownsIngest(rootId, owner))) return false
+    const statements: BatchStatement[] = []
+    if (chunkIds.length > 0) {
+      statements.push(
+        this.db
+          .update(chunks)
+          .set({
+            embeddingModel: patch.embeddingModel,
+            embeddedAt: patch.embeddedAt,
+            embedError: patch.embedError ?? null,
+          })
+          .where(
+            and(
+              inArray(chunks.id, chunkIds),
+              eq(chunks.tenantId, this.p.tenantId),
+              this.ingestFence(rootId, owner),
+            ),
+          ),
+      )
+    }
+    statements.push(
+      this.db
+        .update(documents)
+        .set({ updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(documents.id, rootId),
+            eq(documents.tenantId, this.p.tenantId),
+            eq(documents.ingestWorkflowId, owner),
+          ),
+        ),
+    )
+    await this.batchWithAudit(statements, {
+      action: "chunk.embed",
+      targetId: rootId,
+      diff: JSON.stringify({ count: chunkIds.length, owner }),
+    })
+    return this.ownsIngest(rootId, owner)
+  }
+
+  /** Fenced: set `docIds` to `failed` with `ingest_error`. Returns whether the write landed. */
+  async markIngestFailed(
+    docIds: string[],
+    rootId: string,
+    owner: string,
+    error: string,
+  ): Promise<boolean> {
+    return this.fencedUpdateDocuments(docIds, rootId, owner, {
+      status: "failed",
+      ingestError: error,
+    })
+  }
+
+  /**
+   * Chunks by id for the ingest embed step. Visibility-AGNOSTIC like `ReembedStore` (the run must
+   * embed private and team chunks too); `tenant_id` is still forced and soft-deleted rows dropped.
+   * Write path only: never hand these rows to a caller as search results.
+   */
+  async readChunksForEmbed(chunkIds: string[]): Promise<ChunkForEmbed[]> {
+    if (chunkIds.length === 0) return []
+    const out: ChunkForEmbed[] = []
+    for (let i = 0; i < chunkIds.length; i += CHUNK_DB_BATCH_SIZE * 5) {
+      const rows = await this.db
+        .select({
+          id: chunks.id,
+          content: chunks.content,
+          scope: chunks.scope,
+          teamId: chunks.teamId,
+          visibility: chunks.visibility,
+        })
+        .from(chunks)
+        .where(
+          and(
+            inArray(chunks.id, chunkIds.slice(i, i + CHUNK_DB_BATCH_SIZE * 5)),
+            eq(chunks.tenantId, this.p.tenantId),
+            isNull(chunks.deletedAt),
+          ),
+        )
+      out.push(...rows)
+    }
+    return out
+  }
+
+  /**
+   * A root's split family for the ingest chunk step: its child part rows and every chunk row of
+   * the root and those children, soft-deleted ones included (they still hold the deterministic
+   * chunk ids). Tenant-forced, visibility-agnostic.
+   */
+  async readIngestFamily(rootId: string): Promise<IngestFamily> {
+    const children = await this.db
+      .select({
+        id: documents.id,
+        slug: documents.slug,
+        partIndex: documents.partIndex,
+        deletedAt: documents.deletedAt,
+      })
+      .from(documents)
+      .where(and(eq(documents.tenantId, this.p.tenantId), eq(documents.parentDocumentId, rootId)))
+    const docIds = [rootId, ...children.map((child) => child.id)]
+    const familyChunks = await this.db
+      .select({
+        id: chunks.id,
+        documentId: chunks.documentId,
+        content: chunks.content,
+        scope: chunks.scope,
+        teamId: chunks.teamId,
+        userId: chunks.userId,
+        visibility: chunks.visibility,
+        embeddedAt: chunks.embeddedAt,
+        embeddingModel: chunks.embeddingModel,
+        deletedAt: chunks.deletedAt,
+      })
+      .from(chunks)
+      .where(and(eq(chunks.tenantId, this.p.tenantId), inArray(chunks.documentId, docIds)))
+    return { children, chunks: familyChunks }
   }
 
   // ── DOCUMENT LIFECYCLE (Phase 2 — deletion + supersede) ───────────────────

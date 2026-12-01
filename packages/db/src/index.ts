@@ -27,6 +27,8 @@ export * from "./governance"
 export * from "./graph"
 // ── Ingest pipeline core (shared between API and MCP surface) ─────────────────
 export * from "./ingest"
+// ── Ingest sweeper: stuck-ingest recovery + lost Dream dispatches (ruling 40, 44) ──
+export * from "./ingest-sweeper"
 // ── OKF-compatible agent memory (path-keyed, versioned; on the pages layer) ───
 export * from "./memory"
 // ── Notion connection store + ops (notion-integration-plan.md) ────────────────

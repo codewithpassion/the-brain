@@ -25,7 +25,7 @@ const makeServices = (db: ReturnType<typeof makeDb>["db"], p: ReturnType<typeof 
   ({
     db: new ScopedDB(withBatch(db), p),
     blobs: { get: async () => ({ text: async () => MARKDOWN }) },
-    vectors: { upsert: async () => {} },
+    vectors: { upsert: async () => {}, upsertBatch: async () => {} },
     ai: { embedForIndex: async (texts: string[]) => texts.map(() => vec1024()) },
   }) as unknown as ScopedServices
 

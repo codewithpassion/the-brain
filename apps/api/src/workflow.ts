@@ -1,23 +1,21 @@
 /**
- * `BatchIngestWorkflow` — the deploy-time durable wrapper around `runBatchIngest` (PRD §4,
- * Durable execution). Declared so the binding can be bound at DEPLOY; it has NO local
- * pool-workers emulation, so the e2e slice drives `runBatchIngest` directly (the `/ingest`
- * route falls back to the inline call when `env.BATCH_INGEST` is absent).
+ * `BatchIngestWorkflow` — the deploy-time durable ingest (PRD §4, Durable execution; ruling 40).
+ * It has NO local pool-workers emulation, so the e2e slice drives `runBatchIngest` directly (the
+ * `/ingest` route falls back to the inline call when `env.BATCH_INGEST` is absent).
  *
- * The Workflow re-creates the tenant-scoped `ScopedServices` from the serialized `Principal`
- * in its payload (`createScopedServices(this.env, principal)`), then runs the pipeline inside
- * a durable `step.do()` boundary. The hand-off into the step is R2 *references* + the small
- * `BatchIngestResult` summary out of it — never an inline body — so no step output approaches
- * the 1 MiB cap (see ingest.ts "CAP-SAFE HAND-OFFS"). A real production decomposition would
- * split this into per-phase steps (extract → chunk → embed-batch → finalize), each staging
- * its body in R2 and returning only a reference; the deterministic instance id
- * (`ingest-${tenantId}-${fingerprint}`) + the `(tenant,scope,fingerprint)` UNIQUE dedup make
- * every step idempotent under retry (invariant 15).
+ * The Workflow re-creates the tenant-scoped `ScopedServices` from the serialized `Principal` in its
+ * payload and runs `runSteppedIngest` (`@brain/db`): `claim`, `chunk`, one `embed-<i>` per batch of
+ * 50 chunks, `finalize`, then `extract-<docId>` per part, every step with
+ * `retries: { limit: 5, delay: "15 seconds", backoff: "exponential" }`. The instance id is the
+ * ingest owner recorded on the document; every write is fenced on it, so a run superseded by a
+ * newer claim (a re-dispatch or the sweeper) writes nothing. Step outputs carry ids and counts,
+ * never bodies or vectors, so none approaches the 1 MiB cap.
  */
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers"
-import { createScopedServices } from "@brain/db"
+import { createScopedServices, type IngestStep, runSteppedIngest } from "@brain/db"
 import type { ApiBindings } from "./bindings"
-import { type BatchIngestResult, type BatchIngestWorkflowParams, runBatchIngest } from "./ingest"
+import { runEntityExtraction } from "./entity-extraction"
+import type { BatchIngestResult, BatchIngestWorkflowParams } from "./ingest"
 
 export class BatchIngestWorkflow extends WorkflowEntrypoint<
   ApiBindings,
@@ -29,6 +27,9 @@ export class BatchIngestWorkflow extends WorkflowEntrypoint<
   ): Promise<BatchIngestResult> {
     const { principal, ingest } = event.payload
     const services = createScopedServices(this.env, principal)
-    return step.do("batch-ingest", () => runBatchIngest(services, ingest))
+    const ingestStep: IngestStep = step
+    return runSteppedIngest(services, ingest, event.instanceId, ingestStep, (docId) =>
+      runEntityExtraction(services, docId),
+    )
   }
 }
