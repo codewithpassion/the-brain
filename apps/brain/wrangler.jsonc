@@ -15,12 +15,12 @@
     {
       "binding": "DB",
       "database_name": "brain-v2-spike",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "7f0d72e0-4197-4a84-8c69-307c2e150595",
       "migrations_dir": "../../packages/db/drizzle"
     }
   ],
   "r2_buckets": [{ "binding": "BODIES", "bucket_name": "brain-v2-spike-bodies" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "7a309e65211a4521b5447cd8c9a21109" }],
   "ai": { "binding": "AI" },
   "vectorize": [
     { "binding": "CHUNK_INDEX", "index_name": "brain-v2-spike-chunks" },

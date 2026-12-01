@@ -707,7 +707,8 @@ const makeCtx = (env: EnvName, deps: Deps): Ctx => {
   const wrangler = {
     run: (args: readonly string[], opts?: SpawnOpts) =>
       spawn(
-        [resolve(deps.repoRoot, WRANGLER), `--env-file=${resolve(deps.repoRoot, EMPTY_ENV_FILE)}`, ...args],
+        // Global flags before the subcommand break wrangler's parser, so this one goes last.
+        [resolve(deps.repoRoot, WRANGLER), ...args, `--env-file=${resolve(deps.repoRoot, EMPTY_ENV_FILE)}`],
         opts,
       ),
   }

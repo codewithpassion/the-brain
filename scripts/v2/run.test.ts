@@ -50,8 +50,8 @@ const json = (body: unknown, status = 200): Response =>
 const isWranglerBin = (cmd0: string | undefined): boolean => cmd0?.endsWith(`/${WRANGLER}`) === true
 const stripEnvFile = (req: SpawnRequest, root: string): SpawnRequest => {
   const flag = `--env-file=${join(root, EMPTY_ENV_FILE)}`
-  if (req.cmd[1] !== flag) throw new Error(`wrangler spawned without ${flag}: ${req.cmd.join(" ")}`)
-  return { ...req, cmd: [req.cmd[0] ?? "", ...req.cmd.slice(2)] }
+  if (req.cmd.at(-1) !== flag) throw new Error(`wrangler spawned without ${flag}: ${req.cmd.join(" ")}`)
+  return { ...req, cmd: req.cmd.slice(0, -1) }
 }
 const isWrangler = (req: SpawnRequest, ...args: string[]): boolean =>
   isWranglerBin(req.cmd[0]) && args.every((a, i) => req.cmd[i + 1] === a)

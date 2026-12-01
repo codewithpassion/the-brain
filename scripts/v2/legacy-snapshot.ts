@@ -48,9 +48,10 @@ export const takeLegacySnapshot = async (
   const note = (what: string, status: number): void => {
     ;(status === 401 || status === 403 ? denied : failures).push(`${what} → ${status}`)
   }
-  const get = async (path: string): Promise<Read> => {
+  /** `absentOk`: a 404 means "none configured" (R2 event notifications), not a failed read. */
+  const get = async (path: string, absentOk = false): Promise<Read> => {
     const r = await rest.get(path)
-    if (!r.ok) note(`GET ${path}`, r.status)
+    if (!r.ok && !(absentOk && r.status === 404)) note(`GET ${path}`, r.status)
     return { path, status: r.status, ok: r.ok, body: r.body }
   }
   const select = async (dbId: string, sql: string): Promise<Read> => {
@@ -102,7 +103,7 @@ export const takeLegacySnapshot = async (
   for (const name of LEGACY.r2)
     r2[name] = {
       info: await get(`${acct}/r2/buckets/${name}`),
-      eventNotifications: await get(`${acct}/event_notifications/r2/${name}/configuration`),
+      eventNotifications: await get(`${acct}/event_notifications/r2/${name}/configuration`, true),
     }
 
   const kv = await list(`${acct}/storage/kv/namespaces`)
