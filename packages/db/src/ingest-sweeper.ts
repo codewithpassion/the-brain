@@ -235,6 +235,8 @@ export const sweepIngest = async (deps: IngestSweepDeps): Promise<IngestSweepRes
     inFlight++
     try {
       await recover(deps, tenant, row, owner, result)
+      // A document that failed closed or was cascaded holds no run: free its slot.
+      if (!result.dispatched.includes(row.id)) inFlight--
     } catch (err) {
       // The claim stands: next tick sees a dead owner and retries with attempts + 1.
       console.error("ingest sweeper: dispatch failed for", row.id, err)

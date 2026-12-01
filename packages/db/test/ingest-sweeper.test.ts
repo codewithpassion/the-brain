@@ -429,6 +429,19 @@ describe("ingest sweeper — limits", () => {
     expect(wf.created).toHaveLength(3)
   })
 
+  test("a document that fails closed does not use an in-flight slot", async () => {
+    const s = setup()
+    for (const id of ["a1", "a2", "a3"]) {
+      seedDoc(s.sqlite, { id }) // no chunks: fails closed
+      s.putBody(id)
+    }
+    for (const id of ["b1", "b2"]) seedCopied(s, id)
+    const wf = fakeBatchIngest({})
+    const result = await sweepIngest(s.deps(wf.handle))
+    expect(result.failed.sort()).toEqual(["a1", "a2", "a3"])
+    expect(result.dispatched.sort()).toEqual(["b1", "b2"])
+  })
+
   test("at most 20 status checks per tick", async () => {
     const s = setup()
     const statuses: Record<string, string> = {}
