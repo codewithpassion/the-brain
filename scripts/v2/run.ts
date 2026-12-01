@@ -81,6 +81,7 @@ export const OPS = {
   "d1-param-insert": 1,
   "export-legacy": 1,
   readback: 1,
+  "d1-select": 1,
   "r2-upload": 1,
   "vectors-copy": 1,
   "audit-cursors": 1,
@@ -1083,6 +1084,21 @@ const readback = async (ctx: Ctx, outArg: string): Promise<OpOutcome> => {
     : { ok: false, summary: "readback: row counts differ" }
 }
 
+/**
+ * `d1-select <sql>`: one SELECT against the env's own D1 through REST, rows printed as JSON lines.
+ * Uses the readback policy, so the statement must be a single SELECT on this env's database.
+ */
+const d1SelectOp = async (ctx: Ctx, sql: string): Promise<OpOutcome> => {
+  if (!sql.trim()) throw new UsageError("d1-select needs a SELECT statement")
+  const rest = ctx.rest(ctx.policies.readback)
+  const r = await rest.post(`${ACCT}/d1/database/${ctx.set.ids.d1}/query`, JSON.stringify({ sql }))
+  const first = Array.isArray(field(r.body, "result")) ? (field(r.body, "result") as unknown[])[0] : undefined
+  const rows = field(first, "results")
+  if (!(r.ok && Array.isArray(rows))) return { ok: false, summary: `query failed (${r.status})` }
+  for (const row of rows) ctx.log(JSON.stringify(row))
+  return { ok: true, summary: `${rows.length} row(s)` }
+}
+
 const loadRun = async <T>(ctx: Ctx, file: string): Promise<T> => {
   const path = resolve(ctx.deps.repoRoot, "scripts", "v2", file)
   if (!ctx.deps.exists(path)) throw new Error(`${file}: not implemented yet`)
@@ -1208,6 +1224,7 @@ const IMPL: Record<Op, (ctx: Ctx, args: readonly string[]) => Promise<OpOutcome>
   "d1-param-insert": (ctx, [file]) => d1ParamInsert(ctx, file ?? ""),
   "export-legacy": (ctx, [dir]) => exportLegacy(ctx, dir ?? ""),
   readback: (ctx, [out]) => readback(ctx, out ?? ""),
+  "d1-select": (ctx, [sql]) => d1SelectOp(ctx, sql ?? ""),
   "r2-upload": (ctx, [dir]) => r2Upload(ctx, dir ?? ""),
   "vectors-copy": (ctx, [dir]) => vectorsCopy(ctx, dir ?? ""),
   "audit-cursors": (ctx, [dir]) => auditCursors(ctx, dir ?? ""),
