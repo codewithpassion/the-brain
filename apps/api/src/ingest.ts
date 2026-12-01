@@ -69,7 +69,7 @@ export const runBatchIngest = async (
   // over the root AND every materialized part — otherwise a split doc's later parts get no KG.
   // W3 anti-loop: an agent-authored page's backing doc is searchable but NEVER KG-extracted, so
   // dream-synthesis prose can't create chunk-mentions that feed the graph back into the dream.
-  if (result.status !== "failed" && params.skipEntityExtraction !== true) {
+  if (result.status === "indexed" && params.skipEntityExtraction !== true) {
     for (const docId of [params.documentId, ...result.partDocumentIds]) {
       await runEntityExtraction(services, docId).catch((err) => {
         console.error("entity-extraction failed for", docId, err)

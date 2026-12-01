@@ -100,6 +100,7 @@ describe("migrations apply cleanly", () => {
       "0012_pages_document_idx.sql",
       "0013_dream_runs_indexes.sql",
       "0014_entities_deleted_at.sql",
+      "0015_ingest_recovery.sql",
     ])
   })
 
