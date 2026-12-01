@@ -118,7 +118,10 @@ export const runNotionEventMessage = async (
   await runNotionUpsert(services, clientFactory(token), message.workspaceId, message.pageId)
 }
 
-/** The deploy-time `brain-notion-events` consumer. Per-message `ack`/`retry` → `-dlq`. */
+/**
+ * The deploy-time consumer for the queue named `*-notion-events` (`queue()` dispatches by name
+ * suffix). Per-message `ack`/`retry` → that queue's `-dlq`.
+ */
 export const handleNotionEventQueue = async (
   batch: MessageBatch<NotionEventMessage>,
   env: BackfillBindings,

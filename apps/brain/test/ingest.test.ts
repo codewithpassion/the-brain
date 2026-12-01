@@ -1,7 +1,7 @@
 /**
- * Pure unit tests for the ingest route helpers (no BRAIN_API binding required).
- * The server fn itself cannot be tested in isolation (requires the BRAIN_API service
- * binding and Clerk auth), so we test the pure exported helpers.
+ * Pure unit tests for the ingest route helpers (no API or request scope required).
+ * The server fn itself cannot be tested in isolation (requires the request-scoped API
+ * fetch and Clerk auth), so we test the pure exported helpers.
  */
 import { describe, expect, test } from "bun:test"
 import { AUDIO_EXTS, EXT_TO_CONTENT_TYPE } from "../src/lib/content-types"

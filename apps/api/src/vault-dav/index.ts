@@ -10,7 +10,7 @@
  * Prefix:  R2 key is always `vault/<sanitized relpath>`; ScopedR2 prepends `${tenantId}/`.
  * Ingest:  PUT/DELETE outside `vault/Brain/` → `VAULT_EVENTS_QUEUE.send` (fire-and-forget).
  */
-import { createScopedBlobs, resolveVaultCredentialFromEnv, type ScopedR2 } from "@brain/db"
+import { apiBase, createScopedBlobs, resolveVaultCredentialFromEnv, type ScopedR2 } from "@brain/db"
 import type { Principal } from "@brain/shared"
 import type { Hono } from "hono"
 import type { ApiBindings } from "../bindings"
@@ -161,11 +161,17 @@ const multiStatus = (responses: string[]): string =>
 // ── CORS + DAV capability headers ─────────────────────────────────────────────
 
 /**
- * Path prefix of the public API origin (`API_URL`'s pathname, trailing slash removed), so hrefs
- * match what the client requested: `""` at the root, `"/api"` when mounted under `/api`.
+ * Path prefix of the public API origin (`apiBase(env)`'s pathname), so hrefs match what the
+ * client requested: `""` at the root, `"/api"` when mounted under `/api`. An unset, empty or
+ * unparseable `API_URL` counts as the root.
  */
-const davBase = (env: ApiBindings): string =>
-  env.API_URL === undefined ? "" : new URL(env.API_URL).pathname.replace(/\/$/, "")
+const davBase = (env: ApiBindings): string => {
+  try {
+    return new URL(apiBase(env)).pathname.replace(/\/$/, "")
+  } catch {
+    return ""
+  }
+}
 
 const DAV_HEADERS = {
   DAV: "1,2",

@@ -100,7 +100,8 @@ export interface AuditExportCursorStore {
 /**
  * Export each tenant's new `memory_audit` rows to R2 ndjson, advancing the per-tenant cursor.
  * The cursor store is injected (the orchestrator backs it with KV), so a row is exported once.
- * Returns the total rows exported across all tenants.
+ * A tenant that fails is logged and skipped; the others still export. Returns the total rows
+ * exported across all tenants.
  */
 export const runAuditExportSweep = async (
   env: SessionBindings,
@@ -109,12 +110,16 @@ export const runAuditExportSweep = async (
   const tenantIds = await listTenantIds(env)
   let total = 0
   for (const tenantId of tenantIds) {
-    const services = createSessionServices(env, systemAdmin(tenantId))
-    const cursor = await cursors.get(tenantId)
-    const result = await auditExport(services, cursor)
-    if (result.exported > 0) {
-      await cursors.set(tenantId, result.cursor)
-      total += result.exported
+    try {
+      const services = createSessionServices(env, systemAdmin(tenantId))
+      const cursor = await cursors.get(tenantId)
+      const result = await auditExport(services, cursor)
+      if (result.exported > 0) {
+        await cursors.set(tenantId, result.cursor)
+        total += result.exported
+      }
+    } catch (err) {
+      console.error(`audit export failed for tenant ${tenantId}`, err)
     }
   }
   return total

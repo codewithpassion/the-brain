@@ -17,10 +17,14 @@
  *
  * Security hardening (T9): the Clerk JWT is NEVER placed in a URL query parameter. After
  * sign-in the browser POSTs `{ token, state }` to `/callback` (same-origin fetch, JSON).
+ *
+ * The page's fetch URLs are relative (`'authorize/orgs'`, `'callback'`), so they resolve next
+ * to the page under whatever prefix it was served at: `/authorize` → `/callback`, and
+ * `/api/authorize` → `/api/callback`. The paths below are the Hono app's, prefix stripped.
  * The final redirect to the MCP client's `redirect_uri?code=...` is a normal browser navigation
  * driven by `window.location = redirectTo` after the page receives `{ redirectTo }` JSON.
  *
- * Org picker (T10): after sign-in the page fetches `/authorize/orgs` (POST, same-origin) to
+ * Org picker (T10): after sign-in the page fetches `authorize/orgs` (POST, same-origin) to
  * retrieve the user's org list. If the user belongs to more than one org, a simple picker is
  * rendered and the chosen org id is included in the `/callback` POST. Single-org users skip
  * the picker. The chosen tenant is re-validated server-side via `resolvePrincipal` /
@@ -64,10 +68,11 @@ export const mountOAuthHandlers = (app: Hono<AppEnv>, options: MountOAuthOptions
    * OAuth parameters in KV, and returns an HTML page that authenticates the user via Clerk JS.
    *
    * After sign-in the page JS:
-   *   1. POSTs `{ token }` to `/authorize/orgs` to fetch the user's org list.
+   *   1. POSTs `{ token }` to `authorize/orgs` (relative) to fetch the user's org list.
    *   2. Shows a picker if the user belongs to more than one org; auto-selects for single-org
    *      users.
-   *   3. POSTs `{ token, state, tenantId? }` to `/callback` and navigates to `redirectTo`.
+   *   3. POSTs `{ token, state, tenantId? }` to `callback` (relative) and navigates to
+   *      `redirectTo`.
    */
   app.get("/authorize", async (c) => {
     const oauth = c.env.OAUTH_PROVIDER

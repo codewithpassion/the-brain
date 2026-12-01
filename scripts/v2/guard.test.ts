@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { checkConfig, DEFAULT_SETS, type GuardEnv, guardFile, parseConfig } from "./guard"
-import { LEGACY_REFUSED, NEW, namesOf, SPIKE } from "./resources"
+import { IDS_FILE, LEGACY_REFUSED, NEW, namesOf, normName, parseIds, SPIKE } from "./resources"
 import { artifactFor, type Config, clone, configFor, IDS, SETS } from "./test-fixtures"
 
 const repo = resolve(import.meta.dir, "..", "..")
@@ -378,5 +378,170 @@ describe("test config rules", () => {
     const d1 = list(r, "d1_databases")[0]
     if (d1) d1.remote = true
     fails(r, "test", /remote: true/)
+  })
+})
+
+describe("migrations, vars, preview fields and spelling variants", () => {
+  test("only { tag, new_sqlite_classes: [BrainMCP] } migrations pass", () => {
+    const ok = artifactFor(SETS.prod)
+    ok.migrations = [
+      { tag: "v1", new_sqlite_classes: ["BrainMCP"] },
+      { tag: "v2", new_sqlite_classes: ["BrainMCP"] },
+    ]
+    expect(check(ok, "prod")).toEqual([])
+    for (const m of [
+      { tag: "v2", transferred_classes: [{ from: "BrainMCP", from_script: "x", to: "Y" }] },
+      { tag: "v2", renamed_classes: [{ from: "A", to: "B" }] },
+      { tag: "v2", deleted_classes: ["BrainMCP"] },
+      { tag: "v2", new_sqlite_classes: ["Other"] },
+      { tag: "v2", new_classes: ["BrainMCP"] },
+      { new_sqlite_classes: ["BrainMCP"] },
+      { tag: "v2", new_sqlite_classes: ["BrainMCP"], deleted_classes: [] },
+    ]) {
+      const cfg = artifactFor(SETS.prod)
+      cfg.migrations = [{ tag: "v1", new_sqlite_classes: ["BrainMCP"] }, m]
+      fails(cfg, "prod", /^migrations\[1\]: only/)
+    }
+    const notList = prod()
+    notList.migrations = { tag: "v1" }
+    fails(notList, "prod", /^migrations: must be a list/)
+  })
+
+  test("a transferred class from a legacy script in another case fails", () => {
+    const cfg = artifactFor(SETS.prod)
+    cfg.migrations = [
+      { tag: "v1", new_sqlite_classes: ["BrainMCP"] },
+      { tag: "v2", transferred_classes: [{ from: "BrainMCP", from_script: "Brain-API", to: "X" }] },
+    ]
+    fails(cfg, "prod", /LEGACY value "Brain-API"/)
+    fails(cfg, "prod", /^migrations\[1\]/)
+  })
+
+  test("HB_*, MEET_*, NOTION_*, OPENAI_* and BRAIN_API_URL vars fail in every env", () => {
+    for (const key of [
+      "HB_URL",
+      "MEET_INGEST_SECRET",
+      "NOTION_CLIENT_ID",
+      "OPENAI_API_KEY",
+      "BRAIN_API_URL",
+    ])
+      for (const [env, cfg] of [
+        ["prod", prod()],
+        ["spike", spike()],
+      ] as const) {
+        rec(cfg, "vars")[key] = "x"
+        fails(cfg, env, new RegExp(`^vars\\.${key}: `))
+      }
+  })
+
+  test("a var value containing a LEGACY name fails; a workers.dev value fails under prod only", () => {
+    const legacy = prod()
+    rec(legacy, "vars").API_URL = "https://brain-api.dominik-fretz.workers.dev"
+    fails(legacy, "prod", /vars\.API_URL: contains LEGACY name "brain-api"/)
+    fails(legacy, "prod", /vars\.API_URL: a workers\.dev URL is not allowed under prod/)
+    const upper = spike()
+    rec(upper, "vars").X = "https://CONTROL-PLANE-ENGINE-PRODUCTION.example/hb"
+    fails(upper, "spike", /vars\.X: contains LEGACY name/)
+    expect(check(spike(), "spike")).toEqual([])
+    const nested = prod()
+    rec(nested, "vars").CONFIG = { upstream: ["https://brain-api.example"] }
+    fails(nested, "prod", /vars\.CONFIG\.upstream\[0\]: contains LEGACY name/)
+  })
+
+  test("previews.vars follow the same rules", () => {
+    const cfg = artifactFor(SETS.prod)
+    cfg.previews = { vars: { HB_URL: "x", API_URL: "https://x.workers.dev" } }
+    fails(cfg, "prod", /^previews\.vars\.HB_URL: /)
+    fails(cfg, "prod", /^previews\.vars\.API_URL: a workers\.dev URL/)
+  })
+
+  test("preview_urls must be false under prod; spike may set it", () => {
+    for (const v of [true, "true", 1, undefined, null]) {
+      const cfg = artifactFor(SETS.prod)
+      cfg.preview_urls = v
+      fails(cfg, "prod", /^preview_urls: must be false under prod/)
+    }
+    const off = artifactFor(SETS.prod)
+    off.preview_urls = false
+    expect(check(off, "prod")).toEqual([])
+    const s = artifactFor(SETS.spike)
+    s.preview_urls = true
+    expect(check(s, "spike")).toEqual([])
+  })
+
+  test("preview_* binding fields fail", () => {
+    const cfg = artifactFor(SETS.spike)
+    const d1 = list(cfg, "d1_databases")[0]
+    if (d1) d1.preview_database_id = IDS.spike.d1
+    const kv = list(cfg, "kv_namespaces")[0]
+    if (kv) kv.preview_id = IDS.spike.kv
+    const r2 = list(cfg, "r2_buckets")[0]
+    if (r2) r2.preview_bucket_name = SETS.spike.r2
+    fails(cfg, "spike", /d1_databases\[0\]\.preview_database_id: preview_\* fields are not allowed/)
+    fails(cfg, "spike", /kv_namespaces\[0\]\.preview_id: preview_\*/)
+    fails(cfg, "spike", /r2_buckets\[0\]\.preview_bucket_name: preview_\*/)
+  })
+
+  test("LEGACY values and other-env names fail in upper case and without dashes", () => {
+    for (const v of [
+      "BRAIN-API",
+      "The-Brain-Bodies",
+      "597CC1A7-BCA6-4687-8B1A-F9BB1082B37D",
+      "597cc1a7bca646878b1af9bb1082b37d",
+      "3D8B770BD7424FCA8F692667A756F416",
+    ]) {
+      const cfg = prod()
+      rec(cfg, "vars").X = v
+      fails(cfg, "prod", /LEGACY value/)
+    }
+    const other = prod()
+    rec(other, "vars").X = IDS.spike.d1.replaceAll("-", "")
+    fails(other, "prod", /belongs to another environment/)
+  })
+
+  test("binding and class names are identifiers, compared exactly", () => {
+    const cfg = prod()
+    expect(list(cfg, "workflows").map((w) => w.binding)).toContain("DREAM")
+    expect(check(cfg, "prod")).toEqual([])
+    const legacy = prod()
+    const w = list(legacy, "workflows")[4]
+    if (w) w.binding = "dream"
+    fails(legacy, "prod", /workflows\[4\]\.binding: LEGACY value "dream"/)
+  })
+})
+
+describe("recorded ids file", () => {
+  test("the committed ids.json parses", () => {
+    expect(() => parseIds(readFileSync(IDS_FILE, "utf8"))).not.toThrow()
+  })
+
+  test("parseIds refuses malformed or upper-case ids", () => {
+    const ids = (d1: string, kv: string): string =>
+      JSON.stringify({ spike: { d1, kv }, prod: { d1: "", kv: "" } })
+    expect(parseIds(ids(IDS.spike.d1, IDS.spike.kv)).spike).toEqual(IDS.spike)
+    expect(() => parseIds(ids("ABCDEF01-1111-4111-8111-111111111111", ""))).toThrow(/spike\.d1/)
+    expect(() => parseIds(ids("", "xyz"))).toThrow(/spike\.kv/)
+    expect(() => parseIds(JSON.stringify({ spike: { d1: "", kv: "" } }))).toThrow(/prod\.d1/)
+  })
+
+  test("normName lower-cases and drops dashes from hex ids only", () => {
+    expect(normName("597CC1A7-BCA6-4687-8B1A-F9BB1082B37D")).toBe(
+      "597cc1a7bca646878b1af9bb1082b37d",
+    )
+    expect(normName("Brain-API")).toBe("brain-api")
+    expect(normName("brain-v2-spike")).toBe("brain-v2-spike")
+  })
+})
+
+describe("API_URL and DASHBOARD_URL", () => {
+  test("must be the env's own origin, with /api for the API", () => {
+    const cfg = configFor(SETS.prod)
+    expect(check(cfg, "prod")).toEqual([])
+    const vars = cfg.vars as Record<string, unknown>
+    vars.API_URL = "https://brain.hei.dev"
+    expect(check(cfg, "prod").join("\n")).toContain("vars.API_URL")
+    vars.API_URL = "https://brain.hei.dev/api"
+    vars.DASHBOARD_URL = "https://brain.hei.dev/api"
+    expect(check(cfg, "prod").join("\n")).toContain("vars.DASHBOARD_URL")
   })
 })

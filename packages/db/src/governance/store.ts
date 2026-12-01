@@ -14,7 +14,7 @@
  * tenant-global / null-scope target a restricted member cannot reach) is rejected `403`-style.
  */
 import type { Principal } from "@brain/shared"
-import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { type ContradictionNote, parseContradictionNote } from "../dream/contradiction"
 import { facts, memoryAudit, memoryReview, memoryUsePolicy } from "../schema"
@@ -75,6 +75,9 @@ export interface AuditExportResult {
   /** `"<at>:<id>"` of the last row exported — the caller persists it as the next sweep's cursor. */
   cursor: string
 }
+
+/** How long a `memory_audit` row must age before `readAuditSince` exports it (1 minute). */
+export const AUDIT_EXPORT_HOLD_BACK_MS = 60_000
 
 /**
  * The audit-export position: the `(at, id)` of the last exported row. `id: null` is the legacy
@@ -416,9 +419,11 @@ export class GovernanceStore {
   /**
    * Read new `memory_audit` rows since a cursor (owner/admin only — the audit log is privileged).
    * Tenant-scoped; ordered by `(at, id)` and resumed strictly after the compound cursor, so rows
-   * sharing one `at` that straddle a page boundary are each exported exactly once.
+   * sharing one `at` that straddle a page boundary are each exported exactly once. Rows newer
+   * than `now - AUDIT_EXPORT_HOLD_BACK_MS` are held back for a later read: a row inserted late
+   * with an `at` (and id) at or before an exported cursor would otherwise never be exported.
    */
-  async readAuditSince(cursor: AuditCursor, limit = 1000): Promise<AuditRow[]> {
+  async readAuditSince(cursor: AuditCursor, limit = 1000, now = Date.now()): Promise<AuditRow[]> {
     if (this.p.role !== "owner" && this.p.role !== "admin") {
       throw new Error("audit read denied: requires owner or admin role")
     }
@@ -436,6 +441,7 @@ export class GovernanceStore {
       .where(
         and(
           eq(memoryAudit.tenantId, this.p.tenantId),
+          lte(memoryAudit.at, now - AUDIT_EXPORT_HOLD_BACK_MS),
           cursor.id === null
             ? gt(memoryAudit.at, cursor.at)
             : or(

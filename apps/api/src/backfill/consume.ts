@@ -205,8 +205,9 @@ export const runBackfillMessage = async (
 }
 
 /**
- * The deploy-time `brain-backfill` consumer. Per-message `ack`/`retry` (s08: one poison item must
- * not fail the batch); an exhausted message routes to `brain-backfill-dlq`.
+ * The deploy-time consumer for the queue named `*-backfill` (`queue()` dispatches by name suffix).
+ * Per-message `ack`/`retry` (s08: one poison item must not fail the batch); an exhausted message
+ * routes to that queue's `-dlq`, as the wrangler config sets it.
  */
 export const handleBackfillQueue = async (
   batch: MessageBatch<BackfillMessage>,

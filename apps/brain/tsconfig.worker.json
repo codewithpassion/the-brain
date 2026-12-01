@@ -1,0 +1,9 @@
+{
+  "extends": "@brain/tsconfig/base.json",
+  "comment": "The Worker entry and the API source it imports, checked against the Workers runtime types without the DOM lib. Under DOM, packages/db fails on Uint8Array/BufferSource and randomUUID types (gate S3 fallback).",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": ["src/server.ts", "worker-configuration.d.ts"]
+}

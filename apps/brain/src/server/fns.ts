@@ -5,8 +5,8 @@
  * tenant (invariant 17). Read fns return a `{ ok }` envelope so the UI degrades (API down, or a
  * non-admin hitting an admin op) instead of throwing into the error boundary.
  */
-import { env } from "cloudflare:workers"
 import { createServerFn } from "@tanstack/react-start"
+import { getApiFetch } from "./api-fetch"
 import { brainCall, resolveBrainAuth } from "./brain"
 import { foldDocuments } from "./derive"
 import type {
@@ -437,8 +437,8 @@ export const ingestDocument = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<Result<IngestResult>> => {
     try {
+      const apiFetch = getApiFetch()
       const { token, tenant } = await resolveBrainAuth()
-      const apiBase = (process.env.BRAIN_API_URL ?? "http://localhost:8787").replace(/\/$/, "")
 
       // Decode base64 body → Uint8Array (works for both text and binary content).
       const binaryStr = atob(data.body)
@@ -452,7 +452,7 @@ export const ingestDocument = createServerFn({ method: "POST" })
       if (data.path) params.set("path", data.path)
       const qs = params.size > 0 ? `?${params.toString()}` : ""
 
-      const res = await env.BRAIN_API.fetch(`${apiBase}/documents${qs}`, {
+      const res = await apiFetch(`/documents${qs}`, {
         method: "POST",
         headers: {
           "content-type": data.contentType,
@@ -720,15 +720,15 @@ export const deleteDocument = createServerFn({ method: "POST" })
 /**
  * Approve a pending CLI device-flow session (POST /activate on the API). The Clerk session token
  * is attached server-side; the user_code comes from the dashboard URL's `?user_code=` param.
- * Routes through the BRAIN_API service binding (same pattern as brainCall's authFetch).
+ * Calls the in-process API through `getApiFetch()` (same as brainCall).
  */
 export const activateCliCode = createServerFn({ method: "POST" })
   .validator((d: { userCode: string }) => d)
   .handler(async ({ data }): Promise<Result<{ ok: boolean }>> => {
     try {
+      const apiFetch = getApiFetch()
       const { token } = await resolveBrainAuth()
-      const apiBase = (process.env.BRAIN_API_URL ?? "http://localhost:8787").replace(/\/$/, "")
-      const res = await env.BRAIN_API.fetch(`${apiBase}/activate`, {
+      const res = await apiFetch("/activate", {
         method: "POST",
         headers: {
           "content-type": "application/x-www-form-urlencoded",

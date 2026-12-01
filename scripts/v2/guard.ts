@@ -14,7 +14,9 @@
 //   `logfwdr: { bindings: [] }`, `unsafe_hello_world: []`, ...). An unknown or future binding
 //   kind with content fails here, so the allowed-binding list is default-deny.
 // Every string anywhere in the file, ignored keys included, is also compared against LEGACY and
-// against the other environment's names.
+// against the other environment's names, case-insensitively and with hex ids compared without
+// dashes (resources.ts normName). Any nested `preview_*` key (preview_id, preview_database_id,
+// preview_bucket_name) fails: those point `wrangler dev` at a second resource.
 
 import { readFileSync } from "node:fs"
 import { JSONC } from "bun"
@@ -22,9 +24,13 @@ import {
   ACCOUNT_ID,
   AI_GATEWAY_ID,
   type EnvName,
+  HOST,
+  isLegacy,
   LEGACY_REFUSED,
   NEW,
   namesOf,
+  normName,
+  normSet,
   type ResourceSet,
   SPIKE,
   TEST,
@@ -35,6 +41,12 @@ export type GuardEnv = EnvName | "test"
 export interface GuardSets {
   readonly prod: ResourceSet
   readonly spike: ResourceSet
+}
+
+/** Public origin of each deployable env; the test config has none. */
+export const ENV_ORIGIN: Readonly<Partial<Record<string, string>>> = {
+  prod: `https://${HOST}`,
+  spike: "https://brain-v2-spike.dominik-fretz.workers.dev",
 }
 
 export const DEFAULT_SETS: GuardSets = { prod: NEW, spike: SPIKE }
@@ -63,7 +75,6 @@ export const IGNORED_METADATA: ReadonlySet<string> = new Set([
   "tsconfig",
   "jsx_factory",
   "jsx_fragment",
-  "build",
   "alias",
   "define",
   "upload_source_maps",
@@ -72,8 +83,6 @@ export const IGNORED_METADATA: ReadonlySet<string> = new Set([
   "limits",
   "placement",
   "python_modules",
-  "preview_urls",
-  "migrations",
   "keep_vars",
   "compliance_region",
 ])
@@ -101,7 +110,12 @@ const JUDGED: ReadonlySet<string> = new Set([
   "tail_consumers",
   "streaming_tail_consumers",
   "dispatch_namespaces",
+  "migrations",
+  "preview_urls",
 ])
+
+/** Ruling 29 and plan 5.2: config the merged Worker must not carry, in any environment. */
+const REFUSED_VAR = /^(HB_|MEET_|NOTION_|OPENAI_)|^BRAIN_API_URL$/
 
 /** Keys that must be empty in every environment, with a specific message. */
 const FORBIDDEN: readonly string[] = [
@@ -173,9 +187,54 @@ const compareSet = (
 }
 
 const otherNames = (env: GuardEnv, sets: GuardSets): ReadonlySet<string> => {
-  if (env === "prod") return new Set(namesOf(sets.spike))
-  if (env === "spike") return new Set(namesOf(sets.prod))
-  return new Set([...namesOf(sets.prod), ...namesOf(sets.spike)])
+  if (env === "prod") return normSet(namesOf(sets.spike))
+  if (env === "spike") return normSet(namesOf(sets.prod))
+  return normSet([...namesOf(sets.prod), ...namesOf(sets.spike)])
+}
+
+/** Durable Object migrations: only `{ tag, new_sqlite_classes: ["BrainMCP"] }` entries. */
+const checkMigrations = (migrations: unknown, errors: string[]): void => {
+  if (isEmpty(migrations)) return
+  if (!Array.isArray(migrations)) {
+    errors.push("migrations: must be a list")
+    return
+  }
+  for (const [i, m] of migrations.entries()) {
+    const shapeOk =
+      isRecord(m) &&
+      typeof m.tag === "string" &&
+      Array.isArray(m.new_sqlite_classes) &&
+      m.new_sqlite_classes.length === 1 &&
+      m.new_sqlite_classes[0] === "BrainMCP" &&
+      Object.keys(m).every((k) => k === "tag" || k === "new_sqlite_classes")
+    if (!shapeOk)
+      errors.push(
+        `migrations[${i}]: only { tag, new_sqlite_classes: ["BrainMCP"] } is allowed (no transferred, renamed or deleted classes)`,
+      )
+  }
+}
+
+/** Refused var keys; LEGACY names inside values; workers.dev values under prod. */
+const checkVars = (vars: unknown, label: string, env: GuardEnv, errors: string[]): void => {
+  if (!isRecord(vars)) return
+  for (const [k, v] of Object.entries(vars)) {
+    if (REFUSED_VAR.test(k))
+      errors.push(
+        `${label}.${k}: HB_*, MEET_*, NOTION_*, OPENAI_* and BRAIN_API_URL are not allowed`,
+      )
+    walk(
+      v,
+      `${label}.${k}`,
+      (str, path) => {
+        const lower = str.toLowerCase()
+        const hit = [...LEGACY_REFUSED].find((n) => lower.includes(n.toLowerCase()))
+        if (hit) errors.push(`${path}: contains LEGACY name "${hit}"`)
+        if (env === "prod" && lower.includes("workers.dev"))
+          errors.push(`${path}: a workers.dev URL is not allowed under prod`)
+      },
+      () => {},
+    )
+  }
 }
 
 const checkCommon = (cfg: Rec, env: GuardEnv, sets: GuardSets, errors: string[]): void => {
@@ -184,14 +243,27 @@ const checkCommon = (cfg: Rec, env: GuardEnv, sets: GuardSets, errors: string[])
     cfg,
     "",
     (s, path) => {
-      if (LEGACY_REFUSED.has(s)) errors.push(`${path}: LEGACY value "${s}"`)
-      if (refusedOther.has(s)) errors.push(`${path}: "${s}" belongs to another environment`)
+      // Binding and class names are code identifiers (DREAM, ENUMERATOR), not resource names,
+      // so they are compared exactly; every other string is compared in normName form.
+      const identifier = /\.(binding|class_name)$/.test(path)
+      if (identifier ? LEGACY_REFUSED.has(s) : isLegacy(s))
+        errors.push(`${path}: LEGACY value "${s}"`)
+      if (refusedOther.has(normName(s)))
+        errors.push(`${path}: "${s}" belongs to another environment`)
     },
     (key, value, path) => {
       if (key === "remote" && value === true) errors.push(`${path}: remote: true is not allowed`)
       if (key === "script_name") errors.push(`${path}: script_name is not allowed`)
+      if (key.startsWith("preview_") && path !== key)
+        errors.push(`${path}: preview_* fields are not allowed`)
     },
   )
+  checkMigrations(cfg.migrations, errors)
+  checkVars(cfg.vars, "vars", env, errors)
+  if (isRecord(cfg.previews)) checkVars(cfg.previews.vars, "previews.vars", env, errors)
+  // Absent is not enough: wrangler then leaves the account's previews setting as it is.
+  if (env === "prod" && cfg.preview_urls !== false)
+    errors.push("preview_urls: must be false under prod")
 
   for (const key of Object.keys(cfg)) {
     if (JUDGED.has(key) || IGNORED_METADATA.has(key)) continue
@@ -204,6 +276,12 @@ const checkCommon = (cfg: Rec, env: GuardEnv, sets: GuardSets, errors: string[])
   const vars = cfg.vars
   if (!isRecord(vars) || vars.AI_GATEWAY_ID !== AI_GATEWAY_ID)
     errors.push(`vars.AI_GATEWAY_ID: must be "${AI_GATEWAY_ID}"`)
+  // DAV hrefs and upload URLs are built from API_URL, so it must be this env's origin plus /api.
+  const origin = ENV_ORIGIN[env]
+  if (origin !== undefined && isRecord(vars)) {
+    if (vars.API_URL !== `${origin}/api`) errors.push(`vars.API_URL: must be "${origin}/api"`)
+    if (vars.DASHBOARD_URL !== origin) errors.push(`vars.DASHBOARD_URL: must be "${origin}"`)
+  }
 
   const assets = cfg.assets
   if (isRecord(assets) && !isEmpty(assets.binding))

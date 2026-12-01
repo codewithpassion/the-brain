@@ -8,8 +8,8 @@
  * work inline, so the round-trip is proven without a live queue (exactly like `BATCH_INGEST` for
  * ingest). When the orchestrator adds the bindings, this optional shape is already satisfied.
  *
- *   - `BACKFILL_QUEUE` (+ DLQ `brain-backfill-dlq`) — the enumerated-item dispatch queue.
- *   - `REEMBED_QUEUE`  (+ DLQ `brain-reembed-dlq`)  — the re-embed migration queue (cron-fed).
+ *   - `BACKFILL_QUEUE` (`*-backfill`, + its `-dlq`) — the enumerated-item dispatch queue.
+ *   - `REEMBED_QUEUE`  (`*-reembed`, + its `-dlq`)  — the re-embed migration queue (cron-fed).
  *   - `ENUMERATOR` — the `EnumeratorWorkflow` binding (one instance per (tenant, source)).
  *   - the every-N-min `brain-reembed` cron trigger feeding `runReembedSweep`.
  */

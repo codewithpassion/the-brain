@@ -26,7 +26,8 @@ export const DEFAULT_API_URL = "https://brain.hei.dev/api"
 export const assertNonLegacyApiUrl = (apiUrl: string): void => {
   let host: string
   try {
-    host = new URL(apiUrl).hostname
+    // A fully qualified name (`….workers.dev.`) is the same host; `URL` already lowercases it.
+    host = new URL(apiUrl).hostname.toLowerCase().replace(/\.$/, "")
   } catch {
     return
   }

@@ -9,8 +9,8 @@
     "preview": "vite preview",
     "deploy": "bun ../../scripts/v2/run.ts deploy --env prod",
     "cf-typegen": "wrangler types",
-    "check": "wrangler types && biome check . && tsc --noEmit",
-    "typecheck": "wrangler types && tsc --noEmit",
+    "check": "wrangler types && biome check . && tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
+    "typecheck": "wrangler types && tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
     "lint": "biome check .",
     "test": "bun test"
   },

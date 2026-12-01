@@ -124,7 +124,10 @@ export const runReembedMessage = async (
   await services.runs.addStats(message.runId, { processed: 1, neurons })
 }
 
-/** The deploy-time `brain-reembed` consumer. Per-message `ack`/`retry` → `brain-reembed-dlq`. */
+/**
+ * The deploy-time consumer for the queue named `*-reembed` (`queue()` dispatches by name suffix).
+ * Per-message `ack`/`retry` → that queue's `-dlq`, as the wrangler config sets it.
+ */
 export const handleReembedQueue = async (
   batch: MessageBatch<ReembedMessage>,
   env: BackfillBindings,

@@ -1,9 +1,9 @@
 /**
  * SERVER-ONLY data layer. This module is imported exclusively from `createServerFn` handlers, so it
  * is stripped from the browser bundle — the raw API bearer + the tenant pin never reach the client
- * (invariant 17). It holds the credential and dispatches to the deployed `apps/api` `/trpc` surface
- * using the SAME real `@trpc/client` transport the CLI uses, dispatching by op NAME (so no
- * `dashboard → api` runtime edge exists; only the procedure names cross the wire).
+ * (invariant 17). It holds the credential and dispatches to the in-process API's `/trpc` surface
+ * (through `getApiFetch()`) using the SAME real `@trpc/client` transport the CLI uses, dispatching
+ * by op NAME (only the procedure names cross the boundary).
  *
  * ROUTER TYPING NOTE: the CLI parameterizes the client with `type { AppRouter } from "@brain/surface"`.
  * Here it is typed with `AnyTRPCRouter` instead. Reason: a type-only `AppRouter` import transitively
@@ -21,16 +21,12 @@
  * forged tenant header changes nothing.
  */
 
-import { env } from "cloudflare:workers"
 import { auth } from "@clerk/tanstack-react-start/server"
 import { getCookie } from "@tanstack/react-start/server"
 import { createTRPCClient, httpBatchLink } from "@trpc/client"
 import type { AnyTRPCRouter } from "@trpc/server"
+import { type ApiFetch, getApiFetch } from "./api-fetch"
 import { tenantPinFor } from "./tenant"
-
-/** The deployed API origin. Used only when no service binding is available (local dev). */
-const apiUrl = (): string =>
-  (process.env.BRAIN_API_URL ?? "http://localhost:8787").replace(/\/$/, "")
 
 /** One tRPC procedure as the dynamic-by-name dispatcher sees it (IO erased by the catalog). */
 interface DynamicProcedure {
@@ -42,21 +38,14 @@ interface DynamicProcedure {
 type TrpcFetch = NonNullable<Parameters<typeof httpBatchLink>[0]["fetch"]>
 
 /** A fetch that attaches the server-held bearer + the server-pinned tenant to every API call.
- *  In production, routes through the BRAIN_API service binding (avoids worker-to-worker loopback).
- *  In local dev (no binding), falls back to global fetch against the public URL. */
+ *  The link's URL is the path `/trpc/...`, which `apiFetch` sends to the in-process API. */
 const authFetch =
-  (token: string, tenant: string): TrpcFetch =>
+  (apiFetch: ApiFetch, token: string, tenant: string): TrpcFetch =>
   (input, init) => {
     const headers = new Headers((init as RequestInit | undefined)?.headers)
     headers.set("authorization", `Bearer ${token}`)
     headers.set("x-brain-tenant", tenant)
-    // Route through the BRAIN_API service binding (typed by `wrangler types` →
-    // worker-configuration.d.ts). A public-URL fetch to another Worker on the same
-    // account is blocked by Cloudflare (error 1042); the binding avoids that.
-    return env.BRAIN_API.fetch(input as Parameters<typeof fetch>[0], {
-      ...(init as RequestInit),
-      headers,
-    })
+    return apiFetch(String(input), { ...(init as RequestInit), headers })
   }
 
 /** The resolved server-side session: the Clerk JWT + the server-computed tenant pin + the userId. */
@@ -91,9 +80,11 @@ export const resolveBrainAuth = async (): Promise<BrainAuth> => {
  * erases inference); the API has already validated it against the op's frozen Zod schema.
  */
 export const brainCall = async <T>(name: string, readOnly: boolean, input: unknown): Promise<T> => {
+  // Read the request scope now: the batch link dispatches later, off this call stack.
+  const apiFetch = getApiFetch()
   const { token, tenant } = await resolveBrainAuth()
   const client = createTRPCClient<AnyTRPCRouter>({
-    links: [httpBatchLink({ url: `${apiUrl()}/trpc`, fetch: authFetch(token, tenant) })],
+    links: [httpBatchLink({ url: "/trpc", fetch: authFetch(apiFetch, token, tenant) })],
   })
   const procedures = client as unknown as Record<string, DynamicProcedure | undefined>
   const procedure = procedures[name]

@@ -229,8 +229,9 @@ export const runVaultEventMessage = async (
 // ── Deploy-time consumer ──────────────────────────────────────────────────────────────────────────
 
 /**
- * The deploy-time `brain-vault-events` consumer. Per-message `ack`/`retry`; an exhausted message
- * routes to `brain-vault-events-dlq`. Mirrors `handleBackfillQueue`'s error discipline.
+ * The deploy-time consumer for the queue named `*-vault-events` (`queue()` dispatches by name
+ * suffix). Per-message `ack`/`retry`; an exhausted message routes to that queue's `-dlq`, as the
+ * wrangler config sets it. Mirrors `handleBackfillQueue`'s error discipline.
  */
 export const handleVaultEventQueue = async (
   batch: MessageBatch<R2EventMessage>,

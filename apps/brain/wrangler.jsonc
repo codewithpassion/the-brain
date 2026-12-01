@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // brain-v2: the single Worker (dashboard at /, API under /api, MCP at /api/mcp).
+  // brain-v2: the single Worker (dashboard at /, API under /api, MCP at /mcp).
   // Deploy only through `bun run scripts/v2/run.ts deploy --env <spike|prod>`, which builds,
   // runs scripts/v2/guard.ts on dist/server/wrangler.json and deploys that artifact.
   // This file currently holds the SPIKE config (docs/single-worker-hei-dev-plan.md, 3.1).
@@ -34,17 +34,65 @@
       { "binding": "NOTION_EVENTS_QUEUE", "queue": "brain-v2-spike-notion-events" }
     ],
     "consumers": [
-      { "queue": "brain-v2-spike-backfill", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-v2-spike-backfill-dlq" },
-      { "queue": "brain-v2-spike-reembed", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-v2-spike-reembed-dlq" },
-      { "queue": "brain-v2-spike-vault-events", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 10, "retry_delay": 30, "dead_letter_queue": "brain-v2-spike-vault-events-dlq" },
-      { "queue": "brain-v2-spike-notion-events", "max_batch_size": 10, "max_batch_timeout": 30, "max_retries": 5, "max_concurrency": 1, "retry_delay": 30, "dead_letter_queue": "brain-v2-spike-notion-events-dlq" }
+      {
+        "queue": "brain-v2-spike-backfill",
+        "max_batch_size": 10,
+        "max_batch_timeout": 30,
+        "max_retries": 5,
+        "max_concurrency": 10,
+        "retry_delay": 30,
+        "dead_letter_queue": "brain-v2-spike-backfill-dlq"
+      },
+      {
+        "queue": "brain-v2-spike-reembed",
+        "max_batch_size": 10,
+        "max_batch_timeout": 30,
+        "max_retries": 5,
+        "max_concurrency": 10,
+        "retry_delay": 30,
+        "dead_letter_queue": "brain-v2-spike-reembed-dlq"
+      },
+      {
+        "queue": "brain-v2-spike-vault-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 30,
+        "max_retries": 5,
+        "max_concurrency": 10,
+        "retry_delay": 30,
+        "dead_letter_queue": "brain-v2-spike-vault-events-dlq"
+      },
+      {
+        "queue": "brain-v2-spike-notion-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 30,
+        "max_retries": 5,
+        "max_concurrency": 1,
+        "retry_delay": 30,
+        "dead_letter_queue": "brain-v2-spike-notion-events-dlq"
+      }
     ]
   },
   "workflows": [
-    { "name": "brain-v2-spike-batch-ingest", "binding": "BATCH_INGEST", "class_name": "BatchIngestWorkflow" },
-    { "name": "brain-v2-spike-session-promote", "binding": "SESSION_PROMOTE", "class_name": "SessionPromoteWorkflow" },
-    { "name": "brain-v2-spike-entity-extraction", "binding": "ENTITY_EXTRACTION", "class_name": "EntityExtractionWorkflow" },
-    { "name": "brain-v2-spike-enumerator", "binding": "ENUMERATOR", "class_name": "EnumeratorWorkflow" },
+    {
+      "name": "brain-v2-spike-batch-ingest",
+      "binding": "BATCH_INGEST",
+      "class_name": "BatchIngestWorkflow"
+    },
+    {
+      "name": "brain-v2-spike-session-promote",
+      "binding": "SESSION_PROMOTE",
+      "class_name": "SessionPromoteWorkflow"
+    },
+    {
+      "name": "brain-v2-spike-entity-extraction",
+      "binding": "ENTITY_EXTRACTION",
+      "class_name": "EntityExtractionWorkflow"
+    },
+    {
+      "name": "brain-v2-spike-enumerator",
+      "binding": "ENUMERATOR",
+      "class_name": "EnumeratorWorkflow"
+    },
     { "name": "brain-v2-spike-dream", "binding": "DREAM", "class_name": "DreamWorkflow" }
   ],
   "durable_objects": {

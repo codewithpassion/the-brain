@@ -276,6 +276,27 @@ describe("vault-dav HTTP round-trip (real workerd D1 + R2)", () => {
     expect(xml).toContain("propfind-note.md")
   })
 
+  test("PROPFIND hrefs: an empty API_URL counts as the root, a trailing slash is dropped", async () => {
+    const app = createApp()
+    const propfind = async (apiUrl: string): Promise<Response> =>
+      app.fetch(
+        new Request("http://localhost/dav/", {
+          method: "PROPFIND",
+          headers: { Authorization: basicAuth(rtUsername, rtPassword), Depth: "0" },
+        }),
+        { ...env_, API_URL: apiUrl } as never,
+        ctx,
+      )
+
+    const empty = await propfind("")
+    expect(empty.status).toBe(207)
+    expect(await empty.text()).toContain("<D:href>/dav/</D:href>")
+
+    const trailing = await propfind("https://brain.test/api/")
+    expect(trailing.status).toBe(207)
+    expect(await trailing.text()).toContain("<D:href>/api/dav/</D:href>")
+  })
+
   test("DELETE /dav/round-trip-note.md → 204, GET → 404", async () => {
     const app = createApp()
 

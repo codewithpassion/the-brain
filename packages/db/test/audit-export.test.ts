@@ -2,7 +2,12 @@ import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import type { BrainBindings } from "../src/env"
 import { auditExport } from "../src/governance/ops"
-import { formatAuditCursor, GovernanceStore, parseAuditCursor } from "../src/governance/store"
+import {
+  AUDIT_EXPORT_HOLD_BACK_MS,
+  formatAuditCursor,
+  GovernanceStore,
+  parseAuditCursor,
+} from "../src/governance/store"
 import { createAuditExportCursorStore } from "../src/sessions/idle"
 import type { SessionServices } from "../src/sessions/services"
 import { makeDb, principal } from "./helpers"
@@ -109,6 +114,49 @@ describe("auditExport compound cursor", () => {
     await expect(auditExport(services, "abc")).rejects.toThrow(/invalid audit-export cursor/)
     await expect(auditExport(services, "12:")).rejects.toThrow(/invalid audit-export cursor/)
     await expect(auditExport(services, "")).rejects.toThrow(/invalid audit-export cursor/)
+  })
+})
+
+describe("audit export hold-back window", () => {
+  const NOW = 1_800_000_000_000
+  const EDGE = NOW - AUDIT_EXPORT_HOLD_BACK_MS
+
+  test("a row exactly at now - 60s is read; one millisecond newer is held back", async () => {
+    const { sqlite, db } = makeDb()
+    insertAudit(sqlite, "edge", EDGE)
+    insertAudit(sqlite, "young", EDGE + 1)
+    const store = new GovernanceStore(db, principal({ tenantId: "t1", role: "admin" }))
+    const rows = await store.readAuditSince(parseAuditCursor("0"), 1000, NOW)
+    expect(rows.map((r) => r.id)).toEqual(["edge"])
+  })
+
+  test("a late same-millisecond insert sorting before the exported id is exported later", async () => {
+    const { sqlite, db } = makeDb()
+    const store = new GovernanceStore(db, principal({ tenantId: "t1", role: "admin" }))
+    const at = NOW - 1_000
+    insertAudit(sqlite, "m-2", at)
+
+    // Inside the window: nothing is exported and the cursor does not move past `at`.
+    expect(await store.readAuditSince(parseAuditCursor("0"), 1000, NOW)).toEqual([])
+
+    // A row with the same `at` but a smaller id lands late, still inside the window.
+    insertAudit(sqlite, "m-1", at)
+
+    // Once both have aged out, both are exported, in (at, id) order.
+    const later = NOW + AUDIT_EXPORT_HOLD_BACK_MS
+    const rows = await store.readAuditSince(parseAuditCursor("0"), 1000, later)
+    expect(rows.map((r) => r.id)).toEqual(["m-1", "m-2"])
+  })
+
+  test("auditExport leaves a just-written row for a later sweep", async () => {
+    const { sqlite, db } = makeDb()
+    const oldAt = Date.now() - 2 * AUDIT_EXPORT_HOLD_BACK_MS
+    insertAudit(sqlite, "old", oldAt)
+    insertAudit(sqlite, "fresh", Date.now())
+    const { services, exportedIds } = exporter(sqlite, db)
+    const result = await auditExport(services, "0")
+    expect(exportedIds()).toEqual(["old"])
+    expect(result.cursor).toBe(`${oldAt}:old`)
   })
 })
 

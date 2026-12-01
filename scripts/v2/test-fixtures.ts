@@ -53,6 +53,7 @@ export const configFor = (set: ResourceSet): Config => {
     compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"],
     observability: { enabled: true },
     workers_dev: set.env === "spike",
+    ...(set.env === "prod" ? { preview_urls: false } : {}),
     d1_databases: [
       {
         binding: "DB",

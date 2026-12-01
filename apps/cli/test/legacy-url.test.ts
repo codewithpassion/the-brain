@@ -61,6 +61,17 @@ describe("assertNonLegacyApiUrl", () => {
     )
   })
 
+  test("refuses a fully qualified or upper-case *.workers.dev host", () => {
+    for (const url of [
+      "https://brain-api.example.workers.dev./api",
+      "https://BRAIN-API.EXAMPLE.WORKERS.DEV./",
+      "https://Brain-Api.Example.Workers.Dev",
+    ]) {
+      expect(() => assertNonLegacyApiUrl(url)).toThrow("brain auth login --api")
+    }
+    expect(() => assertNonLegacyApiUrl("https://brain.hei.dev./api")).not.toThrow()
+  })
+
   test("accepts the new default and other hosts", () => {
     expect(DEFAULT_API_URL).toBe(NEW_API)
     expect(() => assertNonLegacyApiUrl(NEW_API)).not.toThrow()

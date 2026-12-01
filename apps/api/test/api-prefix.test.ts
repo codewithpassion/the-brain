@@ -8,14 +8,15 @@ import {
   VAULT_OPS,
 } from "@brain/db"
 import { beforeAll, describe, expect, test } from "vitest"
-import { stripBase, stripBasePath } from "../src/base-path"
+import { stripBase, stripBasePath, toMcpPath } from "../src/base-path"
 import { createOAuthWorker, queue } from "../src/lib"
 import { seedMembership, seedOrg } from "./seed"
 
 /**
- * The API mounted under `/api` the way the merged Worker (`apps/brain`) builds it:
- * `createOAuthWorker({ basePath: "/api", meet: false })`. Every public path is reached with the
- * prefix; the Hono app, the MCP handler and `resolveExternalToken` see it stripped.
+ * The API mounted the way the merged Worker (`apps/brain`) builds it:
+ * `createOAuthWorker({ basePath: "/api", mcpPath: "/mcp", meet: false })`. The OAuth endpoints,
+ * tRPC, DAV, uploads and health are reached under `/api` and the Hono app sees the prefix
+ * stripped. MCP is served at `/mcp` and `/mcp/<tenant>`, and `/api/mcp` is not served.
  */
 
 const BASE = "https://brain.test"
@@ -30,7 +31,12 @@ const fakeVerifier: ClerkVerifier = {
     token === BEARER ? { userId: USER } : null,
 }
 
-const worker = createOAuthWorker({ basePath: "/api", meet: false, clerkVerifier: fakeVerifier })
+const worker = createOAuthWorker({
+  basePath: "/api",
+  mcpPath: "/mcp",
+  meet: false,
+  clerkVerifier: fakeVerifier,
+})
 
 /** The test env as the merged Worker sees it: `API_URL` carries the `/api` prefix. */
 const prefixEnv = {
@@ -128,6 +134,17 @@ describe("stripBase", () => {
     const root = new Request(`${BASE}/health`)
     expect(stripBase(root, "")).toBe(root)
   })
+
+  test("toMcpPath maps mcpPath onto /mcp on a segment boundary", () => {
+    expect(toMcpPath("/api/mcp", "/api/mcp")).toBe("/mcp")
+    expect(toMcpPath("/api/mcp/org", "/api/mcp")).toBe("/mcp/org")
+    expect(toMcpPath("/api/mcpx", "/api/mcp")).toBe("/api/mcpx")
+    expect(toMcpPath("/mcp/org", "/mcp")).toBe("/mcp/org")
+  })
+
+  test("createOAuthWorker rejects an mcpPath that does not end in /mcp", () => {
+    expect(() => createOAuthWorker({ basePath: "/api", mcpPath: "/tools" })).toThrow(/mcpPath/)
+  })
 })
 
 describe("OAuth discovery and registration under /api", () => {
@@ -135,16 +152,17 @@ describe("OAuth discovery and registration under /api", () => {
     const res = await call("/.well-known/oauth-authorization-server")
     expect(res.status).toBe(200)
     const meta = (await res.json()) as Record<string, unknown>
+    expect(meta.issuer).toBe(BASE)
     expect(meta.authorization_endpoint).toBe(`${BASE}/api/authorize`)
     expect(meta.token_endpoint).toBe(`${BASE}/api/oauth/token`)
     expect(meta.registration_endpoint).toBe(`${BASE}/api/register`)
   })
 
-  test("protected-resource metadata names /api/mcp", async () => {
-    const res = await call("/.well-known/oauth-protected-resource/api/mcp")
+  test("protected-resource metadata names /mcp", async () => {
+    const res = await call("/.well-known/oauth-protected-resource/mcp")
     expect(res.status).toBe(200)
     const meta = (await res.json()) as { resource: string; authorization_servers: string[] }
-    expect(meta.resource).toBe(`${BASE}/api/mcp`)
+    expect(meta.resource).toBe(`${BASE}/mcp`)
     expect(meta.authorization_servers).toEqual([BASE])
   })
 
@@ -242,14 +260,14 @@ describe("consent page under /api/authorize", () => {
   })
 })
 
-describe("full OAuth code flow under /api", () => {
+describe("full OAuth code flow under /api, MCP at /mcp", () => {
   const base64url = (buf: ArrayBuffer): string =>
     btoa(String.fromCharCode(...new Uint8Array(buf)))
       .replace(/\+/g, "-")
       .replace(/\//g, "_")
       .replace(/=/g, "")
 
-  test("register → authorize → callback → /api/oauth/token → /api/mcp tools/list", async () => {
+  test("register → authorize → callback → /api/oauth/token → /mcp tools/list", async () => {
     const redirectUri = `${BASE}/flow-cb`
     const reg = await call("/api/register", {
       method: "POST",
@@ -276,6 +294,7 @@ describe("full OAuth code flow under /api", () => {
         code_challenge: challenge,
         code_challenge_method: "S256",
         scope: "brain:read",
+        resource: `${BASE}/mcp`,
       })}`,
     )
     const state = (await page.text()).match(/STATE_TOKEN\s*=\s*"([0-9a-f]{64})"/)?.[1] ?? ""
@@ -300,48 +319,53 @@ describe("full OAuth code flow under /api", () => {
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: verifier,
+        resource: `${BASE}/mcp`,
       }).toString(),
     })
     expect(tok.status).toBe(200)
-    const { access_token: accessToken } = (await tok.json()) as { access_token: string }
+    const token = (await tok.json()) as { access_token: string; resource?: string }
+    // The token's audience is the /mcp resource the discovery document names.
+    expect(token.resource).toBe(`${BASE}/mcp`)
 
-    const list = await call("/api/mcp", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    })
+    const oauthHeaders = {
+      Authorization: `Bearer ${token.access_token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    }
+    const toolsList = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+    const list = await call("/mcp", { method: "POST", headers: oauthHeaders, body: toolsList })
     expect(list.status).toBe(200)
     const body = (await list.json()) as { result?: { tools: unknown[] } }
     expect((body.result?.tools ?? []).length).toBeGreaterThan(0)
+
+    // The old prefixed path does not serve MCP, for an OAuth token either.
+    const old = await call("/api/mcp", { method: "POST", headers: oauthHeaders, body: toolsList })
+    expect(old.status).toBe(404)
   })
 })
 
-describe("MCP under /api/mcp", () => {
-  test("stateless /api/mcp answers initialize with a legacy bearer", async () => {
-    const res = await call("/api/mcp", { method: "POST", headers: MCP_HEADERS, body: initialize })
+describe("MCP at /mcp", () => {
+  test("stateless /mcp answers initialize with a legacy bearer", async () => {
+    const res = await call("/mcp", { method: "POST", headers: MCP_HEADERS, body: initialize })
     expect(res.status).toBe(200)
     const body = (await res.json()) as { result?: { serverInfo?: { name: string } } }
     expect(body.result?.serverInfo?.name).toBe("the-brain")
   })
 
-  test("/api/mcp without a bearer is 401 with prefixed resource metadata", async () => {
-    const res = await call("/api/mcp", {
+  test("/mcp without a bearer is 401 with the /mcp resource metadata", async () => {
+    const res = await call("/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: initialize,
     })
     expect(res.status).toBe(401)
     expect(res.headers.get("WWW-Authenticate")).toContain(
-      `${BASE}/.well-known/oauth-protected-resource/api/mcp`,
+      `resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp"`,
     )
   })
 
-  test("/api/mcp/<tenant> reaches the Durable Object transport", async () => {
-    const res = await call(`/api/mcp/${SLUG}`, {
+  test("/mcp/<tenant> reaches the Durable Object transport", async () => {
+    const res = await call(`/mcp/${SLUG}`, {
       method: "POST",
       headers: MCP_HEADERS,
       body: initialize,
@@ -351,8 +375,8 @@ describe("MCP under /api/mcp", () => {
     await res.body?.cancel()
   })
 
-  test("/api/mcp/<unknown slug> is 401", async () => {
-    const res = await call("/api/mcp/not-a-real-tenant", {
+  test("/mcp/<unknown slug> is 401", async () => {
+    const res = await call("/mcp/not-a-real-tenant", {
       method: "POST",
       headers: MCP_HEADERS,
       body: initialize,
@@ -360,10 +384,35 @@ describe("MCP under /api/mcp", () => {
     expect(res.status).toBe(401)
   })
 
-  test("/api/mcpx is not served with a valid bearer", async () => {
-    const res = await call("/api/mcpx", { method: "POST", headers: MCP_HEADERS, body: initialize })
-    expect(res.status).not.toBe(200)
-    await res.body?.cancel()
+  test("/api/mcp and /api/mcp/<tenant> are 404 with a valid bearer", async () => {
+    for (const path of ["/api/mcp", `/api/mcp/${SLUG}`]) {
+      const res = await call(path, { method: "POST", headers: MCP_HEADERS, body: initialize })
+      expect(res.status).toBe(404)
+    }
+  })
+
+  test("/mcpx and /api/mcpx are not served with a valid bearer", async () => {
+    for (const path of ["/mcpx", "/api/mcpx"]) {
+      const res = await call(path, { method: "POST", headers: MCP_HEADERS, body: initialize })
+      expect(res.status).not.toBe(200)
+      await res.body?.cancel()
+    }
+  })
+
+  test("without mcpPath, MCP stays under basePath", async () => {
+    const prefixed = createOAuthWorker({
+      basePath: "/api",
+      meet: false,
+      clerkVerifier: fakeVerifier,
+    })
+    const res = await prefixed.fetch(
+      new Request(`${BASE}/api/mcp`, { method: "POST", headers: MCP_HEADERS, body: initialize }),
+      prefixEnv,
+      makeCtx(),
+    )
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { result?: { serverInfo?: { name: string } } }
+    expect(body.result?.serverInfo?.name).toBe("the-brain")
   })
 })
 

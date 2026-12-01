@@ -212,7 +212,8 @@ export const breakGlassRead = async (
  * The key is timestamped (`audit/${window}/${exportedAt}.ndjson`) and NEVER rewritten, so the
  * durable export stays append-only even if a future bug mutated the live table. Returns the new
  * cursor (`"<at>:<id>"` of the last row exported) the caller persists for the next sweep. A legacy
- * plain-decimal cursor resumes like the old `at > cursor`.
+ * plain-decimal cursor resumes like the old `at > cursor`. Rows younger than one minute wait for a
+ * later export (`readAuditSince`'s hold-back window).
  */
 export const auditExport = async (
   services: SessionServices,

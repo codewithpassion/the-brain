@@ -2,8 +2,15 @@
 // NEW and SPIKE are exact name sets. Compare names by set membership, never by prefix: every
 // SPIKE name also starts with `brain-v2-`.
 //
-// Ids: fill `ids.d1` and `ids.kv` after `run.ts create --env <env>` prints them, and commit.
-// The guard fails while an id is empty, so nothing deploys against an unrecorded resource.
+// Ids live in ids.json next to this file. `run.ts create --env <env>` writes them there; commit
+// the file afterwards. The guard fails while an id is empty, and every op except preflight,
+// create, snapshot and export-legacy refuses to run until the env's ids are recorded.
+//
+// Refusal compares normalised values (normName): case-insensitive, and hex ids without dashes.
+// Allowing compares exact strings, so normalising never widens what is allowed.
+
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 export const ACCOUNT_ID = "a12823016aa16d0a8dd2678b258bd751"
 export const ZONE = "hei.dev"
@@ -64,8 +71,42 @@ const layout = (
   }
 }
 
-export const NEW: ResourceSet = layout("prod", "brain-v2", HOST, { d1: "", kv: "" })
-export const SPIKE: ResourceSet = layout("spike", "brain-v2-spike", null, { d1: "", kv: "" })
+export type RecordedIds = Record<EnvName, ResourceSet["ids"]>
+
+export const IDS_FILE = join(import.meta.dir, "ids.json")
+const D1_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const KV_ID = /^[0-9a-f]{32}$/
+
+/** Parses ids.json. Each id is "" (not created yet) or a lower-case D1 uuid / 32-hex KV id. */
+export const parseIds = (text: string): RecordedIds => {
+  const raw: unknown = JSON.parse(text)
+  const pick = (env: EnvName): ResourceSet["ids"] => {
+    const e: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, env) : undefined
+    const d1: unknown = typeof e === "object" && e !== null ? Reflect.get(e, "d1") : undefined
+    const kv: unknown = typeof e === "object" && e !== null ? Reflect.get(e, "kv") : undefined
+    if (!(typeof d1 === "string" && (d1 === "" || D1_ID.test(d1))))
+      throw new Error(`ids.json: ${env}.d1 must be "" or a lower-case uuid`)
+    if (!(typeof kv === "string" && (kv === "" || KV_ID.test(kv))))
+      throw new Error(`ids.json: ${env}.kv must be "" or 32 lower-case hex digits`)
+    return { d1, kv }
+  }
+  return { spike: pick("spike"), prod: pick("prod") }
+}
+
+const RECORDED = parseIds(readFileSync(IDS_FILE, "utf8"))
+
+export const NEW: ResourceSet = layout("prod", "brain-v2", HOST, RECORDED.prod)
+export const SPIKE: ResourceSet = layout("spike", "brain-v2-spike", null, RECORDED.spike)
+
+/** Comparison form for refusals: lower case, and a hex id (uuid or 32 hex) without dashes. */
+export const normName = (s: string): string => {
+  const lower = s.toLowerCase()
+  const bare = lower.replaceAll("-", "")
+  return /^[0-9a-f]{32}$/.test(bare) ? bare : lower
+}
+
+export const normSet = (values: Iterable<string>): ReadonlySet<string> =>
+  new Set([...values].map(normName))
 
 /** Every resource name in a set (the strings a guard or runner compares against). */
 export const namesOf = (set: ResourceSet): string[] => {
@@ -121,6 +162,10 @@ export const LEGACY_REFUSED: ReadonlySet<string> = new Set([
   ...LEGACY.workflows,
   ...LEGACY.services,
 ])
+
+/** LEGACY_REFUSED in normName form; test membership with `LEGACY_NORM.has(normName(v))`. */
+export const LEGACY_NORM: ReadonlySet<string> = normSet(LEGACY_REFUSED)
+export const isLegacy = (v: string): boolean => LEGACY_NORM.has(normName(v))
 
 /** Rules for apps/api/wrangler.test.jsonc (ruling 10): test-only, never deployed. */
 export const TEST = {

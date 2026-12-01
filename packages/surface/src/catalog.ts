@@ -18,6 +18,7 @@ import {
   type AdminBoundOp,
   APPLY_CORRECTIONS_OP,
   AUDIT_EXPORT_OP,
+  apiBase,
   auditExport,
   type BatchIngestParams,
   type BoundOp,
@@ -1021,7 +1022,7 @@ const requestUploadSurfaceOp: SurfaceOp = {
       contentType: parsed.contentType,
       exp,
     })
-    const url = `${ctx.env.API_URL ?? ""}/uploads/${token}`
+    const url = `${apiBase(ctx.env)}/uploads/${token}`
     return {
       uploadId,
       url,

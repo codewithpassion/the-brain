@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "scripts": {
-    "check": "turbo run check test && bun test scripts/boundary-lint.test.ts && bun run scripts/boundary-lint.ts",
+    "check": "turbo run check test && bun test scripts/boundary-lint.test.ts scripts/legacy-urls.test.ts scripts/v2 && bun run scripts/boundary-lint.ts",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "lint": "biome check .",
@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.1",
+    "@types/bun": "1.3.11",
     "turbo": "^2.10.0",
     "typescript": "^6.0.3"
   }

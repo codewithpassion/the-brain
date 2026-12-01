@@ -1,9 +1,11 @@
 {
   "extends": "@brain/tsconfig/base.json",
+  "comment": "The UI program (DOM lib). The Worker entry, which pulls in the API source, is checked by tsconfig.worker.json without DOM (plan ruling 15, gate S3).",
   "compilerOptions": {
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "worker-configuration.d.ts"]
+  "include": ["src"],
+  "exclude": ["src/server.ts"]
 }

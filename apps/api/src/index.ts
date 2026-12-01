@@ -58,7 +58,7 @@ import {
   type ReembedMessage,
   runReembedSweep,
 } from "./backfill"
-import { stripBase, stripBasePath } from "./base-path"
+import { stripBase, toMcpPath, toMcpRequest } from "./base-path"
 import { type BeatEnv, withBeat } from "./beat"
 import type { ApiBindings } from "./bindings"
 import { isDeviceFlowPath, mountDeviceFlow } from "./device-flow/routes"
@@ -876,6 +876,9 @@ export const queue = async (
  *   - everything else (REST API, device-flow, /authorize, /callback) → `defaultHandler`
  *     (the Hono app created by `createApp`)
  *
+ * The OAuth endpoints and the Hono app are served under `basePath`; the MCP resource is served
+ * at `mcpPath` (default `${basePath}/mcp`), which the merged Worker sets to `/mcp`.
+ *
  * `resolveExternalToken` bridges legacy bearer tokens (Clerk JWT / `bk_` / `bdev_`) so that
  * existing callers of `/mcp` with a non-OAuth bearer token continue to work unchanged.
  *
@@ -891,32 +894,48 @@ type AnyOAuthProvider = OAuthProvider<any>
 
 export interface OAuthWorkerOptions extends CreateAppOptions {
   /**
-   * Mount prefix, e.g. `"/api"`. The OAuthProvider endpoints and the `/mcp` resource are served
-   * under it; the Hono app and the MCP handler receive the path with it removed (`stripBase`).
-   * Default `""`: served at the root, exactly as before.
+   * Mount prefix, e.g. `"/api"`. The OAuthProvider endpoints and the Hono app are served under
+   * it; the Hono app receives the path with it removed (`stripBase`). Default `""`: served at the
+   * root, exactly as before.
    */
   basePath?: string
+  /**
+   * Where the protected MCP resource is served, e.g. `"/mcp"` while `basePath` is `"/api"`. It
+   * must end in `/mcp`. The MCP handler and `resolveExternalToken` see it mapped onto `/mcp`
+   * (`toMcpRequest`). When it is not `${basePath}/mcp`, the Hono app's own MCP routes under
+   * `basePath` answer 404. Default `${basePath}/mcp`.
+   */
+  mcpPath?: string
 }
 
 export const createOAuthWorker = (options: OAuthWorkerOptions = {}): AnyOAuthProvider => {
   const basePath = options.basePath ?? ""
+  const mcpPath = options.mcpPath ?? `${basePath}/mcp`
+  if (!mcpPath.endsWith("/mcp")) throw new TypeError(`mcpPath must end in /mcp: ${mcpPath}`)
+  // MCP moved off the prefix: the Hono app's `/mcp` routes must not answer under `basePath`.
+  const blockPrefixedMcp = mcpPath !== `${basePath}/mcp`
   const honoApp = createApp(options)
 
   return new OAuthProvider({
-    // Protected resource: all /mcp requests require a valid access token. The handler keeps the
+    // Protected resource: all MCP requests require a valid access token. The handler keeps the
     // original `ctx`, which carries the `props` the provider set.
     apiHandlers: {
-      [`${basePath}/mcp`]: {
+      [mcpPath]: {
         fetch: (req: Request, env: ApiBindings, ctx: ExecutionContext) =>
-          mcpApiHandler.fetch(stripBase(req, basePath), env, ctx),
+          mcpApiHandler.fetch(toMcpRequest(req, mcpPath), env, ctx),
         // biome-ignore lint/suspicious/noExplicitAny: see AnyOAuthProvider comment above
       } as any,
     },
 
     // Everything else falls through to the Hono app (REST API, device-flow, /authorize, etc.).
     defaultHandler: {
-      fetch: (req: Request, env: unknown, ctx: ExecutionContext) =>
-        honoApp.fetch(stripBase(req, basePath), env as ApiBindings, ctx),
+      fetch: (req: Request, env: unknown, ctx: ExecutionContext) => {
+        const stripped = stripBase(req, basePath)
+        if (blockPrefixedMcp && isMcpPath(new URL(stripped.url).pathname)) {
+          return new Response("not found", { status: 404 })
+        }
+        return honoApp.fetch(stripped, env as ApiBindings, ctx)
+      },
       // biome-ignore lint/suspicious/noExplicitAny: see AnyOAuthProvider comment above
     } as any,
 
@@ -946,7 +965,7 @@ export const createOAuthWorker = (options: OAuthWorkerOptions = {}): AnyOAuthPro
      */
     resolveExternalToken: async ({ token: _token, request, env }) => {
       try {
-        const pathname = stripBasePath(new URL(request.url).pathname, basePath)
+        const pathname = toMcpPath(new URL(request.url).pathname, mcpPath)
         const slugMatch = pathname.match(/^\/mcp\/([^/]+)\/?$/)
         const activeTenantSlug = slugMatch?.[1]
 

@@ -91,7 +91,7 @@
       <span class="pill"><b>Runtime:</b> Cloudflare Workers</span>
       <span class="pill"><b>Stack:</b> Bun · Turborepo · Biome · TypeScript (strict)</span>
       <span class="pill"><b>Auth:</b> Clerk OAuth 2.1 / OIDC</span>
-      <span class="pill"><b>Live:</b> brain-dashboard.dominik-fretz.workers.dev</span>
+      <span class="pill"><b>Live:</b> brain.hei.dev</span>
     </div>
   </div>
 </header>
@@ -395,11 +395,10 @@
   </div>
 
   <div class="callout">
-    <b>Deployment.</b> One Worker (<code class="k">brain-api</code>) bundles the REST API, MCP server, OAuth
-    provider, Workflows, Queues, the Durable Object, and a 5-minute cron. The dashboard
-    (<code class="k">brain-dashboard</code>) is a second Worker that reaches the API through a service binding.
-    Live at <a href="https://brain-dashboard.dominik-fretz.workers.dev">brain-dashboard.dominik-fretz.workers.dev</a>
-    and <a href="https://brain-api.dominik-fretz.workers.dev">brain-api.dominik-fretz.workers.dev</a>.
+    <b>Deployment.</b> One Worker (<code class="k">brain-v2</code>) serves the dashboard at <code class="k">/</code>,
+    the REST API and OAuth provider under <code class="k">/api</code> and the MCP server at <code class="k">/mcp</code>,
+    and runs the Workflows, Queues, the Durable Object and a 5-minute cron.
+    Live at <a href="https://brain.hei.dev">brain.hei.dev</a>.
   </div>
 
   <footer>

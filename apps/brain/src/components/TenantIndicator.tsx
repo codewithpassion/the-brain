@@ -7,8 +7,6 @@ import { useEffect, useState } from "react"
 import { getSessionInfo } from "../server/fns"
 import { toast } from "./Toaster"
 
-const MCP_BASE = "https://brain-api.dominik-fretz.workers.dev/mcp"
-
 export function TenantIndicator() {
   const [tenant, setTenant] = useState<string | null>(null)
 
@@ -27,7 +25,7 @@ export function TenantIndicator() {
   }, [])
 
   if (tenant === null) return null
-  const url = `${MCP_BASE}/${tenant}`
+  const url = `${window.location.origin}/mcp/${tenant}`
 
   return (
     <button

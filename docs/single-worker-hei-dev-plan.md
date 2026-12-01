@@ -12,7 +12,7 @@ Final plan, 2026-12-01. Chair: Claude Opus 5.5.
 6. Two final cross-checks, both "approve with changes" (`council/crosscheck-gpt-6.2-sol.md`, `council/crosscheck-gemini-4-neon.md`).
 7. This final plan. It resolves all 23 cross-check objections: 14 accepted as written, 9 accepted with changes, 0 rejected outright. Sub-clauses I did not adopt are listed with evidence in `docs/reviews/single-worker-plan/council/crosscheck-resolutions.md`.
 8. Owner decisions applied (2026-12-01): same account with the existing wrangler login and no scoped tokens, never `wrangler logout`, Worker `brain-v2`, Clerk dev instance kept, no copy quiesce, default AI limits, Meet ingest disabled in the new Worker, old deployment untouched.
-9. Owner change during implementation (2026-12-01): MCP is served at `/mcp` and `/mcp/<tenant>` at the root, not under `/api`. Everything else stays under `/api`. The router sends `/mcp` and `/mcp/*` to the API Worker unchanged, so the MCP handler sees no prefix strip. The spike R2 bucket is `brain-v2-spike-bodies`, matching the "same layout" rule.
+9. Owner change during implementation (2026-12-01): MCP is served at `/mcp` and `/mcp/<tenant>` at the root, not under `/api`. Everything else stays under `/api`. The router sends `/mcp` and `/mcp/*` to the API Worker unchanged, so the MCP handler sees no prefix strip. The spike R2 bucket is `brain-v2-spike-bodies`, matching the "same layout" rule. Hardening added during implementation: wrangler children get an allowlisted environment and an empty `--env-file`, the runner refuses to start if any `WRANGLER_*` or `CLOUDFLARE_*` override is set, per-op REST allowlists replace the blocklist, and D1 load logs are keyed by the target D1 id.
 
 How evidence was gathered: I read the code, `node_modules` (wrangler 4.105.0 at `apps/dashboard/node_modules/wrangler/wrangler-dist/cli.js`, `@cloudflare/workers-types` 4.20260625.1), the Cloudflare docs, and the 2026-12-01 backup (`~/backups/the-brain/2026-12-01/d1-the-brain.sqlite`, opened with `immutable=1`; its WAL file is 0 bytes). Nothing was written to Cloudflare. "Checked" in the evidence column means I opened that file and line. "Per X" means the claim comes from document X and I did not re-verify it.
 
@@ -137,8 +137,8 @@ Test rules for `apps/api/wrangler.test.jsonc`: no `account_id`, no `services`, n
 | `attach-domain` | Prod only. Reruns the `preflight` hostname checks. POSTs `/workers/scripts/brain-v2/domains/changeset?replace_state=true` with `brain.hei.dev`; fails if any entry in `updated` has `modified: true` or `conflicting` is not empty (the two checks wrangler makes before asking). Then PUTs `/workers/scripts/brain-v2/domains/records` with `override_scope: true`, `override_existing_origin: false`, `override_existing_dns_record: false`. Then GETs the custom domain and asserts service `brain-v2`. |
 | `d1-load-manifest <dir>` | Loads each file in `<dir>/manifest.txt` in order with `wrangler d1 execute DB --remote --config apps/brain/wrangler.jsonc --file <f>`. Records each success in `<dir>/loaded.log`, skips files already listed there, stops at the first failure. |
 | `d1-run <file>` | One named file from `<dir>/recovery/` or a repair file, same command. |
-| `export-legacy <dir>` | Spawns `scripts/backup/d1-backup.ts` on `the-brain` and `scripts/backup/r2-backup.ts` on `the-brain-bodies` (both SELECT and GET only), each with `CF_TOKEN` set to the 0.1 bearer, which is the scripts' existing interface. Fails if `<dir>` is not empty. |
-| `readback <out>` | Spawns `d1-backup.ts` on the env's D1 into `<out>` the same way. Fails if `<out>` exists. |
+| `export-legacy <dir>` | Runs the `scripts/backup/d1-backup.ts` and `r2-backup.ts` logic in-process on `the-brain` and `the-brain-bodies`, with the runner's policed legacy-read client (GET and single `SELECT` only). Writes `<dir>/d1-the-brain.sqlite` and `<dir>/r2-the-brain-bodies/`. Fails if `<dir>` is not empty. |
+| `readback <out>` | Runs the `d1-backup.ts` logic on the env's D1 into `<out>` the same way. Fails if `<out>` exists. |
 | `r2-upload <dir>` | `r2-upload.ts`: REST object `PUT` to the env's bucket (ruling 31). |
 | `vectors-copy <dir>` | `vectors-copy.ts`: reads old indexes with `get_by_ids`, upserts to the env's indexes. |
 | `audit-cursors <dir>` | `audit-cursors.ts`: REST object `PUT` for backfill archives, REST KV writes for the cursors. |
@@ -362,7 +362,7 @@ bun run scripts/v2/run.ts check precopy-assert "$D" --env prod
 
 #### 6.2 Generate SQL
 
-`bun run scripts/v2/d1-gen.ts "$D/d1.sqlite" "$D/sql"` opens the file with `immutable=1` and writes one file per table, split at 20 MB, each starting with `PRAGMA defer_foreign_keys = on;`, plus `$D/sql/manifest.txt` listing them in load order. Rules:
+`bun run scripts/v2/d1-gen.ts "$D/d1-the-brain.sqlite" "$D/sql"` opens the file with `immutable=1` and writes one file per table, split at 20 MB, each starting with `PRAGMA defer_foreign_keys = on;`, plus `$D/sql/manifest.txt` listing them in load order. Rules:
 
 - every base table except `d1_migrations`, `sqlite_sequence`, `_cf_*` and FTS tables;
 - one plain `INSERT` per row with an explicit column list and `rowid` for rowid tables; no `OR REPLACE` or `OR IGNORE`;
