@@ -877,7 +877,10 @@ describe("delete-spike", () => {
     const wrangler = h.spawns
       .filter((s) => !isWrangler(s, "auth"))
       .map((s) => s.cmd.slice(1).join(" "))
-    expect(wrangler[0]).toBe("delete --name brain-v2-spike --force")
+    expect(wrangler.slice(0, 5)).toEqual([
+      ...SETS.spike.queues.map((q) => `queues consumer remove ${q} brain-v2-spike`),
+      "delete --name brain-v2-spike --force",
+    ])
     expect(wrangler).toContain("d1 delete brain-v2-spike -y")
     expect(wrangler).toContain("r2 bucket delete brain-v2-spike-bodies")
     expect(wrangler).toContain(`kv namespace delete --namespace-id ${SETS.spike.ids.kv} -y`)

@@ -1174,6 +1174,8 @@ const deleteSpike = async (ctx: Ctx): Promise<OpOutcome> => {
   assertSpikeOnly(set, ctx.deps.sets.prod)
 
   const first = await wranglerSteps(ctx, [
+    // Cloudflare refuses to delete a Worker that is still a queue consumer (code 10064).
+    ...set.queues.map((q) => ["queues", "consumer", "remove", q, set.worker]),
     ["delete", "--name", set.worker, "--force"],
     ...set.workflows.map((w) => ["workflows", "delete", w]),
     ...[...set.queues, ...set.dlqs].map((q) => ["queues", "delete", q]),
