@@ -1184,6 +1184,34 @@ const getDocumentSurfaceOp: SurfaceOp = {
   },
 }
 
+// ── Access tier of an existing document ──────────────────────────────────────
+
+/**
+ * The access tier (visibility, team, author) of a document's live chunks, so a re-ingest keeps it.
+ * Ingest defaults a tier-less document to `world`; without this, re-ingesting a private document
+ * (reprocess, update, corrections) would publish it to the whole tenant. Returns `{}` when the
+ * document has no live chunks, and throws when the chunks disagree, rather than guess.
+ */
+export const documentTier = async (
+  services: ScopedServices,
+  documentId: string,
+): Promise<{ visibility?: string; teamId?: string | null; userId?: string | null }> => {
+  const family = await services.db.readIngestFamily(documentId)
+  const tiers = new Map<
+    string,
+    { visibility: string; teamId: string | null; userId: string | null }
+  >()
+  for (const c of family.chunks) {
+    if (c.deletedAt !== null) continue
+    const tier = { visibility: c.visibility, teamId: c.teamId, userId: c.userId }
+    tiers.set(JSON.stringify(tier), tier)
+  }
+  if (tiers.size > 1)
+    throw new Error(`document ${documentId}: chunks disagree on the access tier; not re-ingesting`)
+  const [tier] = tiers.values()
+  return tier ?? {}
+}
+
 // ── Reprocess document ────────────────────────────────────────────────────────
 
 /**
@@ -1202,9 +1230,11 @@ const reprocessDocumentSurfaceOp: SurfaceOp = {
       throw new Error(`reprocess_document: document ${documentId} not found`)
     }
 
+    const tier = await documentTier(services, documentId)
     await services.db.updateDocumentStatus(documentId, { status: "pending" })
 
     const ingestParams = {
+      ...tier,
       documentId,
       r2Key: doc.bodyR2Key ?? `documents/${documentId}`,
       // The stored body is ALWAYS extracted markdown (a 'voice' doc's body is its transcript, not
@@ -1255,6 +1285,10 @@ const reingestDocumentBody = async (
   const documentId = doc.id
   const r2Key = doc.bodyR2Key ?? `documents/${documentId}`
 
+  // Read the access tier before anything changes: the new chunks keep it, and a document whose
+  // chunks disagree is refused before its body is overwritten.
+  const tier = await documentTier(services, documentId)
+
   // Write new body to R2 first (cheap rollback: old content is still in R2 until overwrite).
   await services.blobs.put(r2Key, markdown)
 
@@ -1275,6 +1309,7 @@ const reingestDocumentBody = async (
   })
 
   const ingestParams = {
+    ...tier,
     documentId,
     r2Key,
     contentType: "text/markdown",
