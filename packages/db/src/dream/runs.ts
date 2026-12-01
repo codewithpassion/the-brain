@@ -229,6 +229,32 @@ export class DreamRunStore {
     await this.commitBatch([update])
   }
 
+  /**
+   * Ruling 44: end a run whose dispatch was lost as `failure`, ONLY if its status and `updated_at`
+   * are still the ones the sweeper observed (a conditional UPDATE decided by `.returning()`), so a
+   * run that woke up in between is left alone. `failure` stays claimable for the same run id.
+   */
+  async failLostDispatch(
+    runId: string,
+    observedStatus: string,
+    observedUpdatedAt: string,
+    error: string,
+  ): Promise<boolean> {
+    const changed = await this.db
+      .update(dreamRuns)
+      .set({ status: "failure", error, updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          eq(dreamRuns.id, runId),
+          eq(dreamRuns.tenantId, this.p.tenantId),
+          eq(dreamRuns.status, observedStatus),
+          eq(dreamRuns.updatedAt, observedUpdatedAt),
+        ),
+      )
+      .returning({ id: dreamRuns.id })
+    return changed.length > 0
+  }
+
   /** List runs for the tenant, newest-first (the Jobs/Dreams dashboard projection). */
   async list(limit = 50): Promise<DreamRunRow[]> {
     const rows = await this.db

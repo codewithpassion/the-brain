@@ -29,6 +29,7 @@ import {
   type OpenAiCompatConfig,
   RECALL_OP,
   resolvePrincipal,
+  runIngestSweep,
   type ScopedServices,
   type SearchDeps,
   searchOp,
@@ -814,11 +815,15 @@ export const scheduled = async (
     ctx.waitUntil(withBeat(env, ctx, "brain-dream-nightly", () => runNightlyDreamSweep(env)))
     return
   }
-  // Every 5 minutes: the P5 idle-promotion + audit-export sweeps and the P3 re-embed sweep.
+  // Every 5 minutes: the ingest sweeper first (its in-flight count gates re-embed), then the P5
+  // idle-promotion + audit-export sweeps and the P3 re-embed sweep.
   const cursors = createAuditExportCursorStore(env)
   ctx.waitUntil(
-    withBeat(env, ctx, "brain-sweep", () =>
-      Promise.all([
+    withBeat(env, ctx, "brain-sweep", async () => {
+      await runIngestSweep(env, { batchIngest: env.BATCH_INGEST, dream: env.DREAM }).catch(
+        (err: unknown) => console.error("ingest sweeper failed", err),
+      )
+      return Promise.all([
         runIdlePromotionSweep(env),
         runAuditExportSweep(env, cursors),
         runReembedSweep(env, {
@@ -833,8 +838,8 @@ export const scheduled = async (
             await env.BACKFILL_QUEUE?.send(message)
           },
         }),
-      ]),
-    ),
+      ])
+    }),
   )
 }
 

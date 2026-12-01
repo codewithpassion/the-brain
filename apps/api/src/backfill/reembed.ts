@@ -17,6 +17,7 @@ import {
   listTenantIds,
   principalFromMessage,
   type ReembedCandidate,
+  sweeperInFlight,
 } from "@brain/db"
 import { EMBEDDING_MODEL } from "@brain/shared"
 import { monthlyWindow } from "../ports"
@@ -49,12 +50,15 @@ export interface ReembedSweepResult {
 
 /**
  * Cross-tenant cron sweep. Per tenant: validate → find stale candidates → open a migration run,
- * book the estimated cost, and enqueue one reference per candidate. Returns the roll-up.
+ * book the estimated cost, and enqueue one reference per candidate. Returns the roll-up. Skips the
+ * whole tick while any sweeper-owned ingest run is in flight (ruling 41: recovery and re-embed
+ * never spend inference at the same time).
  */
 export const runReembedSweep = async (
   env: BackfillBindings,
   options: ReembedSweepOptions,
 ): Promise<ReembedSweepResult> => {
+  if ((await sweeperInFlight(env)) > 0) return { tenants: 0, enqueued: 0, estimatedNeurons: 0 }
   const tenantIds = options.tenantIds ?? (await listTenantIds(env))
   const window = monthlyWindow(options.now)
   let enqueued = 0

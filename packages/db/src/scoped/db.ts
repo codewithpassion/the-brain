@@ -1149,7 +1149,10 @@ export class ScopedDB {
     owner: string,
     error: string,
   ): Promise<boolean> {
-    return this.fencedUpdateDocuments(docIds, rootId, owner, { status: "failed", ingestError: error })
+    return this.fencedUpdateDocuments(docIds, rootId, owner, {
+      status: "failed",
+      ingestError: error,
+    })
   }
 
   /**
