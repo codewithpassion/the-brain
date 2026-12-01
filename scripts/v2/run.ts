@@ -796,7 +796,8 @@ const preflight = async (ctx: Ctx): Promise<OpOutcome> => {
   const { set } = ctx
   const probe = async (label: string, path: string): Promise<void> => {
     const r = await rest.get(path)
-    if (r.status === 404) return
+    // 410: a deleted Vectorize index answers "gone"; both mean the name is free.
+    if (r.status === 404 || r.status === 410) return
     problems.push(r.ok ? `${label} already exists` : `${label}: read failed (${r.status})`)
   }
   await probe(`Worker ${set.worker}`, `${ACCT}/workers/services/${set.worker}`)
