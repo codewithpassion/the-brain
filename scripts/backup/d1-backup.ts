@@ -96,20 +96,33 @@ export const backupD1 = async (
         continue
       }
       if (rows.length === 0) break
-      db.transaction(() => {
-        for (const r of rows) {
-          const { __rid, ...cols } = r
-          const names = Object.keys(cols)
-          const colList = withoutRowid ? names : ["rowid", ...names]
-          const values = (withoutRowid ? [] : [__rid]).concat(names.map((n) => cols[n])).map(toSqlValue)
-          const sql = `INSERT INTO ${q(t.name)} (${colList.map(q).join(",")}) VALUES (${colList.map(() => "?").join(",")})`
-          try {
-            db.prepare(sql).run(...(values as never[]))
-          } catch (e) {
-            throw new Error(`insert into ${t.name} failed (${String(e)}); columns: ${colList.join(",")}`)
+      // One prepared statement per column list, finalized after the batch. Preparing a fresh
+      // statement per row and never finalizing it made Bun run a later table's insert against an
+      // earlier table (seen on the 2026-12-01 spike read-back after 178k entity_mentions rows).
+      const stmts = new Map<string, ReturnType<typeof db.prepare>>()
+      try {
+        db.transaction(() => {
+          for (const r of rows) {
+            const { __rid, ...cols } = r
+            const names = Object.keys(cols)
+            const colList = withoutRowid ? names : ["rowid", ...names]
+            const values = (withoutRowid ? [] : [__rid]).concat(names.map((n) => cols[n])).map(toSqlValue)
+            const sql = `INSERT INTO ${q(t.name)} (${colList.map(q).join(",")}) VALUES (${colList.map(() => "?").join(",")})`
+            let stmt = stmts.get(sql)
+            if (!stmt) {
+              stmt = db.prepare(sql)
+              stmts.set(sql, stmt)
+            }
+            try {
+              stmt.run(...(values as never[]))
+            } catch (e) {
+              throw new Error(`insert into ${t.name} failed (${String(e)}); columns: ${colList.join(",")}`)
+            }
           }
-        }
-      })()
+        })()
+      } finally {
+        for (const s of stmts.values()) s.finalize()
+      }
       copied += rows.length
       lastRid = Number(rows.at(-1)?.__rid ?? lastRid)
     }

@@ -1,0 +1,31 @@
+# Spike results
+
+Gate results from Step 3 of `docs/single-worker-hei-dev-plan.md`, run on 2026-12-01 through `scripts/v2/run.ts` on the `brain-v2-spike*` resources.
+
+## Before the spike
+
+- Legacy snapshot: `~/backups/the-brain/2026-12-01-pre/legacy-snapshot.json`. Three reads were denied (403), as plan 0.1 expected: the AI Gateway list, the `default` gateway, and the `hei.dev` DNS records. Neither old R2 bucket has event notification rules (404 on the configuration read).
+- Preflight: no spike name existed.
+- Create: 19 wrangler steps. D1 `brain-v2-spike` is `7f0d72e0-4197-4a84-8c69-307c2e150595`, KV is `7a309e65211a4521b5447cd8c9a21109` (`scripts/v2/ids.json`).
+- Migrate: 0000 to 0014 applied.
+- Deploy: version `7c715507-8bed-4fba-9b3d-17039a97b090`, all queues, Workflows and the `BrainMCP` Durable Object bound.
+- Secrets: `CLERK_SECRET_KEY` (dev instance `electric-bonefish-70`, from the repo `.env`) and a new random `DEVICE_FLOW_SECRET`.
+
+## Gates
+
+| Gate | Result | Notes |
+|---|---|---|
+| S1 | Pass | Build, exports and client-bundle checks done locally in phase B. |
+| S3 | Pass | Root `bun run check` passes, with `apps/brain/tsconfig.worker.json` as the fallback. |
+| S4 | Pass | `index.js` plus server `assets/` is about 4.3 MB gzipped, under 10 MB. The deploy uploaded in 12.6 s with no startup error. `/api/health` answers 200, `/` answers 200 in 0.22 s. |
+| S6a | Atomic | `probe.sql` (CREATE, INSERT, INSERT into a missing table) failed and left no `s6_probe` table. Retry rule: rerun the failed file. No undo files are generated. |
+| S7 | Pass (read half) | `get_by_ids` on `brain-chunks` returns `values` (1024), `namespace` and `metadata` (`embedding_model`, `tenant_id`, `visibility`). The largest accepted batch is 20 ids ("max id count is 20"). An NDJSON upsert into `brain-v2-spike-chunks` with namespace `s7-tenant` was processed within about 60 s; a namespaced query with filter `visibility = world` returned it (score 0.99999). The probe vector was deleted. |
+| S6 | Pass | `d1-gen` on the 2026-12-01 backup: 30 files, 344,998 rows, 2 rows split into UPDATE pieces, largest statement 80,085 bytes. `d1-load-manifest` loaded all 30 files in 3 min 35 s with no "Statement too long". A fresh read-back passed `check postload-d1`: every table's row count and SHA-256 equal (so entity rowid 2323 is byte-equal), FTS docsize counts 31,155 and 17,902 with identical MATCH results, no new orphans. The 0015 columns are absent as expected. |
+| S8 | Pass | A REST object PUT to `brain-v2-spike-bodies` with `Content-Type: image/png` reads back as `image/png`. The probe object was deleted. |
+
+Routing checks on `https://brain-v2-spike.dominik-fretz.workers.dev`: `/.well-known/oauth-protected-resource/mcp` returns resource `<origin>/mcp`; `/api/mcp` is 404; unauthenticated `POST /mcp` is 401.
+
+## Fixes found by the spike
+
+- `wrangler --env-file=<f>` placed before the subcommand makes wrangler reject the subcommand's own flags ("Unknown argument: json"). The runner now appends it last.
+- The first read-back failed with "insert into entity_relations failed (table entity_mentions has no column named from_entity_id)". `scripts/backup/d1-backup.ts` prepared a new Bun statement per row and never finalized it; after 178k `entity_mentions` rows a later table's insert ran against the wrong table. It now prepares one statement per column list and finalizes it after each batch. The 2026-12-01 backup was taken before this code path existed in the runner (it ran the original script) and its counts and integrity check were already verified.
