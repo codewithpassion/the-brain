@@ -545,3 +545,11 @@ describe("API_URL and DASHBOARD_URL", () => {
     expect(check(cfg, "prod").join("\n")).toContain("vars.DASHBOARD_URL")
   })
 })
+
+describe("triggers", () => {
+  test("must be present so a deploy replaces the schedule", () => {
+    const cfg = configFor(SETS.prod)
+    delete cfg.triggers
+    expect(check(cfg, "prod").join("\n")).toContain("triggers: must be present")
+  })
+})

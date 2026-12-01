@@ -80,6 +80,7 @@ export const configFor = (set: ResourceSet): Config => {
     })),
     durable_objects: { bindings: [{ name: "BRAIN_MCP", class_name: "BrainMCP" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["BrainMCP"] }],
+    triggers: { crons: [] },
     vars: {
       CLERK_FRONTEND_API: "electric-bonefish-70.clerk.accounts.dev",
       CLERK_PUBLISHABLE_KEY: "pk_test_ZWxlY3RyaWMtYm9uZWZpc2gtNzAuY2xlcmsuYWNjb3VudHMuZGV2JA",

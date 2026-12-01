@@ -411,6 +411,10 @@ const checkTarget = (cfg: Rec, own: ResourceSet, errors: string[]): void => {
   if (cfg.workers_dev !== workersDev)
     errors.push(`workers_dev: must be ${workersDev} for ${own.env}`)
 
+  // An absent `triggers` key leaves the Worker's current schedule in place (seen on the spike,
+  // 2026-12-01), so pausing the crons needs an explicit empty list.
+  if (!isRecord(cfg.triggers) || !Array.isArray(cfg.triggers.crons))
+    errors.push('triggers: must be present, e.g. { "crons": [] } to clear the schedule')
   const list = crons(cfg, errors)
   const allowed = own.env === "prod" ? PROD_CRONS : SPIKE_CRONS
   if (list.length && !sameList(list, allowed))

@@ -47,7 +47,7 @@ How evidence was gathered: I read the code, `node_modules` (wrangler 4.105.0 at 
 | 25 | Vector verification | Pass means every requested id was returned, upserted and read back by id; gaps are listed. | |
 | 26 | Vector gaps | Chunks: set `embedded_at = NULL`; the re-embed sweep fills them. Entities: list and accept. | `backfill/reembed.ts:55-66`, checked. |
 | 27 | Stuck work | Owner ruling: a bug. Fix in new code: stepped ingest Workflow with batched upserts, failure recorded on the document, and a sweeper with single ownership (ruling 40). The sweeper recovers the 58 live copied documents; the 13 soft-deleted ones are left alone. | 50 errored `batch-ingest` instances; the inspected one showed `VECTOR_UPSERT_ERROR (code = 40041)` on every attempt (`stuck-work-findings.md:23-26`). Backup: pending 20 live and 2 deleted, processing 38 live and 11 deleted, checked. |
-| 28 | Crons | Omit `triggers` until the data passes verification. | |
+| 28 | Crons | `"triggers": { "crons": [] }` until the data passes verification. Never omit the key: an absent `triggers` leaves the deployed schedule unchanged. | Spike, 2026-12-01: removing `triggers` and redeploying kept `*/5 * * * *`; an explicit empty list cleared it. |
 | 29 | Heartbeats, Notion, Meet | Heartbeats off: no `HB_*` vars, so `beat()` returns early. Notion off (code fix only). Meet ingest off: the merged Worker builds the API with `meet: false` (Step 2.1), so `/api/ingest/meet` is not routed, and no `MEET_*` config exists in any environment, the spike included. Deleting the Meet code is a later cleanup. | `apps/api/src/beat.ts:58`; `notion_connections` 0 rows; `mountMeet` at `apps/api/src/index.ts:337` and its auth exemption at `:300`, checked. Owner: Meet ingest was never used. |
 | 30 | `wrangler d1 migrations list` | Banned on the old database (it creates `d1_migrations` first). Use `SELECT * FROM d1_migrations` through REST, a read-only call with the wrangler login bearer. | `cli.js:232970-232996,233406` (per chair merge). |
 | 31 | R2 copy | Cloudflare REST object API: `PUT /accounts/<acct>/r2/buckets/<bucket>/objects/<key>` with the bearer from `wrangler auth token`, `Content-Type` set from the manifest's `http_metadata.contentType`. No S3 keys, no control bucket, and no request to a legacy bucket except the export's GETs. | `scripts/backup/r2-backup.ts:11` already reads objects through the same REST path, checked. Manifest: 2,806 objects, 4 with a content type, 0 custom metadata, 0 multipart etags (per chair merge). |
@@ -118,7 +118,7 @@ Commit the currently untracked `scripts/backup/` scripts first; the runner spawn
 - D1 and KV bindings: id present and equal to the env's id. R2 bucket, both Vectorize indexes, every queue producer, consumer and `dead_letter_queue`, and every Workflow `name` equal the env's names, with no extras.
 - No `services`, no `routes`, no `remote: true`, no `script_name` on any Workflow or Durable Object binding, no `tail_consumers`, no `dispatch_namespaces`, and no binding kind outside the allowed list (D1, R2, KV, AI, Vectorize, queues, Workflows, the `BRAIN_MCP` DO).
 - `workers_dev`: `true` for spike, `false` for prod.
-- `triggers`: absent, or for prod exactly `["*/5 * * * *", "0 3 * * *"]`, or for spike exactly `["*/5 * * * *"]` (gate S12b only).
+- `triggers`: present (an absent key keeps the deployed schedule); crons empty, or for prod exactly `["*/5 * * * *", "0 3 * * *"]`, or for spike exactly `["*/5 * * * *"]` (gate S12b only).
 - `vars.AI_GATEWAY_ID` equals `"default"` (ruling 41).
 - Any string equal to a `LEGACY` value fails, and so does any string equal to a name from the other env's set.
 
@@ -208,7 +208,7 @@ All commands use `--env spike`. Record results in `docs/reviews/single-worker-pl
 
 #### 3.1 Spike config
 
-`apps/brain/wrangler.jsonc` has the shape of 5.2 with: `name: "brain-v2-spike"`, `brain-v2-spike*` resources, `workers_dev: true`, no `routes`, no `triggers`, `AI_GATEWAY_ID: "default"`, `DASHBOARD_URL` set to the spike's workers.dev origin and `API_URL` to that origin plus `/api`.
+`apps/brain/wrangler.jsonc` has the shape of 5.2 with: `name: "brain-v2-spike"`, `brain-v2-spike*` resources, `workers_dev: true`, no `routes`, `"triggers": { "crons": [] }`, `AI_GATEWAY_ID: "default"`, `DASHBOARD_URL` set to the spike's workers.dev origin and `API_URL` to that origin plus `/api`.
 
 #### 3.2 Create and deploy
 
@@ -303,7 +303,7 @@ Tests:
 4. `scripts/v2/ingest-load.ts` generates five different synthetic transcripts of about 300 KB each (distinct bodies, so fingerprint dedup does not fold them) and posts them at the same time to `POST /api/documents` with `Content-Type: text/markdown` and that bearer. `POST /api/ingest` cannot take them, because it caps a body at 256 KiB (ruling 42). The script records the five document ids from the responses and reads each Workflow instance id from `documents.ingest_workflow_id`.
 5. Pass: each of the five documents is `indexed` with `chunk_count > 0`, its own instance is `complete`, none of the five instances errored, and no document of that tenant is in `pending` or `processing` after 30 minutes.
 
-S12b, the sweeper on real copied rows. The spike holds the 2026-12-01 copy from S6, including the stuck documents. To keep AI spend small, `d1-run` a file on the spike that soft-deletes every stuck live root except two: one pending private wiki backing doc and one processing transcript. The copied `queued` Dream row stays. Add `"triggers": { "crons": ["*/5 * * * *"] }` to the spike config (the guard allows exactly this for spike during S12b) and deploy. Pass within 90 minutes: the wiki doc is `indexed`, its chunks are `private` with the page author; the transcript is `indexed` or `failed` with `ingest_error` (vectors were not copied to the spike, so either outcome shows the path ran); the Dream row is `failure` with `lost dispatch`; no sweeper-owned instance errored without its document being marked. Then remove `triggers` and deploy.
+S12b, the sweeper on real copied rows. The spike holds the 2026-12-01 copy from S6, including the stuck documents. To keep AI spend small, `d1-run` a file on the spike that soft-deletes every stuck live root except two: one pending private wiki backing doc and one processing transcript. The copied `queued` Dream row stays. Add `"triggers": { "crons": ["*/5 * * * *"] }` to the spike config (the guard allows exactly this for spike during S12b) and deploy. Pass within 90 minutes: the wiki doc is `indexed`, its chunks are `private` with the page author; the transcript is `indexed` or `failed` with `ingest_error` (vectors were not copied to the spike, so either outcome shows the path ran); the Dream row is `failure` with `lost dispatch`; no sweeper-owned instance errored without its document being marked. Then set `"crons": []` and deploy.
 
 Then `bun run scripts/v2/run.ts delete-spike --env spike`.
 
@@ -320,7 +320,7 @@ bun run scripts/v2/run.ts create --env prod       # record ids in resources.ts
 
 `apps/brain/wrangler.jsonc`:
 
-- `name: "brain-v2"`, `main: "src/server.ts"`, `account_id` as above, `compatibility_date: "2026-06-01"`, `compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"]`, `observability: { enabled: true }`, `workers_dev: false`. No `routes`, no `triggers`.
+- `name: "brain-v2"`, `main: "src/server.ts"`, `account_id` as above, `compatibility_date: "2026-06-01"`, `compatibility_flags: ["nodejs_compat", "nodejs_compat_populate_process_env"]`, `observability: { enabled: true }`, `workers_dev: false`, `preview_urls: false`, `"triggers": { "crons": [] }`. No `routes`.
 - Bindings: `DB` (D1 `brain-v2`, `migrations_dir: "../../packages/db/drizzle"`), `BODIES` (`brain-v2-bodies`), `OAUTH_KV` (`brain-v2-oauth`), `AI`, `CHUNK_INDEX` (`brain-v2-chunks`), `ENTITY_INDEX` (`brain-v2-entities`).
 - Queues: producers `BACKFILL_QUEUE`, `REEMBED_QUEUE`, `VAULT_EVENTS_QUEUE`, `NOTION_EVENTS_QUEUE` on the four `brain-v2-*` queues; consumers on the same four with today's settings (batch 10, timeout 30, retries 5, retry delay 30, concurrency 10, 1 for notion-events, DLQ `<queue>-dlq`).
 - Workflows `brain-v2-batch-ingest`, `brain-v2-session-promote`, `brain-v2-entity-extraction`, `brain-v2-enumerator`, `brain-v2-dream`, same bindings and class names as today.
@@ -431,8 +431,8 @@ Per tenant, `audit-cursors` collects the ids in `$D/r2/objects/<tenant>/audit/**
 
 #### 6.8 Enable crons and recover stuck work
 
-1. Add `"triggers": { "crons": ["*/5 * * * *", "0 3 * * *"] }` and run `bun run scripts/v2/run.ts deploy --env prod`.
-2. The sweeper starts on the next tick: at most 3 recoveries in flight, re-embed paused while they run. Watch the `default` AI Gateway logs (filter by the new Worker) and the old Worker's error rate in the dashboard. If the new Worker's AI calls show rate-limit or capacity errors, or the old Worker shows new AI errors, remove `triggers` and deploy again. That pauses recovery; it resumes after the owner decides.
+1. Set `"triggers": { "crons": ["*/5 * * * *", "0 3 * * *"] }` and run `bun run scripts/v2/run.ts deploy --env prod`.
+2. The sweeper starts on the next tick: at most 3 recoveries in flight, re-embed paused while they run. Watch the `default` AI Gateway logs (filter by the new Worker) and the old Worker's error rate in the dashboard. If the new Worker's AI calls show rate-limit or capacity errors, or the old Worker shows new AI errors, set `"crons": []` and deploy again. That pauses recovery; it resumes after the owner decides.
 3. Pass: no live root document is `pending` or `processing` (`SELECT status, count(*) FROM documents WHERE deleted_at IS NULL AND parent_document_id IS NULL GROUP BY 1`); every one of the 58 copied candidates (by id, from 6.1) is `indexed` or `failed`; every `failed` one has `ingest_error`; no sweeper-owned instance is in flight; the Dream row is `success` or `failure`. Record the drain time. Deadline: 6 hours, which covers three attempts with 30, 60 and 120 minute backoff plus run time. If documents are still open then but the open count is still falling, extend once by 3 hours; otherwise stop and report. List the `failed` documents for the owner.
 
 ### Step 7: verify on brain.hei.dev
