@@ -86,6 +86,9 @@ export interface VectorsReport {
 }
 
 export const PROGRESS_FILE = "vectors.progress.json"
+/** Extra get_by_ids attempts for a batch that returned fewer ids than asked for. */
+export const SHORT_READ_RETRIES = 4
+const SHORT_READ_DELAY_MS = 2_000
 export const REPORT_FILE = "vectors.report.json"
 export const GAPS_FILE = join("recovery", "vector-gaps.sql")
 
@@ -183,21 +186,32 @@ export const copyVectors = async (
   for (const kind of KINDS) {
     const kp = progress.kinds[kind]
     const tenantOf = tenants[kind]
-    const settled = new Set([...kp.upserted, ...kp.notReturned])
+    // Ids recorded as not returned are asked for again on every run: on 2026-12-01 whole units
+    // came back empty once and complete on the next request.
+    kp.notReturned = []
+    const settled = new Set(kp.upserted)
     const pending = [...tenantOf.keys()].filter((id) => !settled.has(id))
     log(`vectors-copy: ${kind}: ${tenantOf.size} live ids, ${pending.length} to copy`)
     for (const unit of chunk(pending, UNIT)) {
       const vectors: Vector[] = []
       for (const batch of chunk(unit, opts.batchSize)) {
-        const r = await paced(() =>
-          legacyRead.post(
-            indexPath(LEGACY_INDEX[kind], "get_by_ids"),
-            JSON.stringify({ ids: batch }),
-          ),
-        )
-        const result = resultOf(r)
-        if (!(r.ok && Array.isArray(result)))
-          return { ok: false, summary: `get_by_ids on ${LEGACY_INDEX[kind]} failed (${r.status})` }
+        // A short answer is retried before any id counts as missing: get_by_ids sometimes
+        // returns an empty result for ids that the next request returns in full.
+        let result: unknown[] = []
+        for (let attempt = 0; attempt <= SHORT_READ_RETRIES; attempt++) {
+          if (attempt > 0) await opts.sleep(SHORT_READ_DELAY_MS * attempt)
+          const r = await paced(() =>
+            legacyRead.post(
+              indexPath(LEGACY_INDEX[kind], "get_by_ids"),
+              JSON.stringify({ ids: batch }),
+            ),
+          )
+          const got = resultOf(r)
+          if (!(r.ok && Array.isArray(got)))
+            return { ok: false, summary: `get_by_ids on ${LEGACY_INDEX[kind]} failed (${r.status})` }
+          result = got
+          if (got.length >= batch.length) break
+        }
         for (const v of result) {
           const id = get(v, "id")
           const values = get(v, "values")

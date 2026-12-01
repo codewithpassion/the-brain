@@ -11,6 +11,7 @@ import {
   GAPS_FILE,
   PROGRESS_FILE,
   REPORT_FILE,
+  SHORT_READ_RETRIES,
   type VectorsReport,
 } from "./vectors-copy"
 
@@ -122,8 +123,9 @@ describe("vectors-copy", () => {
     const upsert = c.rest.calls.find((x) => x.path.endsWith("/upsert"))
     expect(upsert?.contentType).toBe("application/x-ndjson")
     const reads = c.legacy.calls.filter((x) => x.path.endsWith("brain-chunks/get_by_ids"))
+    // The batch holding the missing id is asked SHORT_READ_RETRIES more times before it counts.
     expect(reads.map((x) => (JSON.parse(String(x.body)) as { ids: string[] }).ids.length)).toEqual([
-      2, 2, 1,
+      2, ...Array(SHORT_READ_RETRIES).fill(2), 2, 1,
     ])
     // At most 3 requests a second: every request after the first waits for the pacer.
     const total = c.legacy.calls.length + c.rest.calls.length
@@ -209,7 +211,9 @@ describe("vectors-copy", () => {
     const asked = second.legacy.calls
       .filter((x) => x.path.endsWith("brain-chunks/get_by_ids"))
       .flatMap((x) => (JSON.parse(String(x.body)) as { ids: string[] }).ids)
-    expect(asked).toEqual(chunkIds.slice(500))
+    // c0000 was not returned on the first run, so the resume asks for it again (its short batch
+    // is retried); no id upserted by the first run is read again.
+    expect([...new Set(asked)].sort()).toEqual([...chunkIds.slice(0, 1), ...chunkIds.slice(500)])
     expect(vz.own["brain-v2-chunks"]?.size).toBe(699)
   })
 

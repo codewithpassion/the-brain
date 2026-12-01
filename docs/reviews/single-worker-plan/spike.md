@@ -38,3 +38,15 @@ Routing checks on `https://brain-v2-spike.dominik-fretz.workers.dev`: `/.well-kn
 - An 8 MiB markdown file PUT through DAV goes through the vault-events consumer, which ingests inline (`runDocIngestCore`, not the Workflow). The first such file was caught mid-run by a redeploy; a retry under the new code ended it `failed` with `ingest_error = "8007: Max context reached 60700 tokens but model supports only 60000"`. The test body was random letters, which tokenize far worse than prose. It ends `failed` with a reason, not stuck, but very large vault files can fail on this path.
 - `run.ts d1-select "<SELECT>"` was added so the remaining checks read the target D1 through the runner (readback policy: one SELECT on the env's own D1) instead of hand-made REST calls.
 - Stuck-work forecast for Step 6.8, from the 2026-12-01 backup: of the 58 live stuck roots, 20 are pending wiki backing docs (page path) and 38 are processing transcripts. All 38 have chunks of a single tier, no `origin`, and an R2 body in the export manifest, so none should fail closed.
+
+## Step 6 rehearsal on the spike
+
+Run from a fresh read-only export (`export-legacy` into `~/backups/the-brain/2026-12-01-rehearsal`, 2,806 R2 objects, 0 failed) with every Step 6 op under `--env spike`:
+
+- `check precopy-assert` failed as designed on the spike's rows and wrote `recovery/reset.sql`; `d1-run` of it removed 704,899 rows; the rerun passed and listed the 58 stuck roots and the one queued Dream row.
+- `d1-gen` (30 files, 344,998 rows), `d1-load-manifest` in 2 min 19 s, `readback`, `check postload-d1`: pass.
+- `r2-upload`: 2,806 of 2,806. `check postload-r2` reported only 33 extra keys (2,839 in the bucket against 2,806 in the manifest), all left by the earlier spike gates: test uploads and the S12b cron's audit archives. Nothing missing or different.
+- `audit-cursors`: archives cover every D1 audit row, 5 cursors written, no backfill needed.
+- `vectors-copy`: first run reported 1,500 chunk and 2,500 entity ids as not returned, in whole units of 500. A direct `get_by_ids` returned the sampled ones in full. The op now retries a short batch four times before an id counts as missing, and asks again for earlier gaps on every run. The rerun copied the rest: 24,187 chunks and 17,814 entities upserted and read back, no gaps, no `vector-gaps.sql`.
+- `check postload-vectors`: 4 chunks not in the export. They belong to 3 wiki backing docs that the sweeper recovered on the 08:15 cron tick, after the 08:07:48 deploy that set an empty schedule. Removing a cron takes minutes to stop it, so the 6.8 pause lever acts after up to one more tick.
+- `readback` failed once more after `entity_mentions`, again with an error naming the previous table, this time inside `prepare`. `d1-backup.ts` now opens a fresh SQLite connection per table; the next read-back passed.

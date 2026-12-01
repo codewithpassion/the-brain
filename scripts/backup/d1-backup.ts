@@ -62,7 +62,7 @@ export const backupD1 = async (
   const baseTables = tables.filter((t) => !/CREATE\s+VIRTUAL/i.test(t.sql))
   const ftsTables = tables.filter((t) => /CREATE\s+VIRTUAL/i.test(t.sql))
 
-  const db = new Database(outFile, { create: true })
+  let db = new Database(outFile, { create: true })
   db.run("PRAGMA journal_mode = WAL")
   if (!resume) for (const t of tables) db.run(t.sql)
   log(`tables: ${baseTables.map((t) => t.name).join(", ")}`)
@@ -72,6 +72,11 @@ export const backupD1 = async (
   const counts: Record<string, { remote: number; local: number }> = {}
 
   for (const t of baseTables) {
+    // A fresh connection per table. Twice on 2026-12-01 a prepare right after a large table
+    // (entity_mentions, 178k rows) failed with an error naming the previous table, although the
+    // same statement prepares fine on a new connection.
+    db.close()
+    db = new Database(outFile)
     const [{ n: remote }] = (await query(`SELECT COUNT(*) AS n FROM ${q(t.name)}`)) as [{ n: number }]
     const withoutRowid = /WITHOUT\s+ROWID/i.test(t.sql)
     const already = (db.query(`SELECT COUNT(*) AS n FROM ${q(t.name)}`).get() as { n: number }).n
@@ -110,7 +115,11 @@ export const backupD1 = async (
             const sql = `INSERT INTO ${q(t.name)} (${colList.map(q).join(",")}) VALUES (${colList.map(() => "?").join(",")})`
             let stmt = stmts.get(sql)
             if (!stmt) {
-              stmt = db.prepare(sql)
+              try {
+                stmt = db.prepare(sql)
+              } catch (e) {
+                throw new Error(`prepare for ${t.name} failed (${String(e)}); sql: ${sql.slice(0, 200)}`)
+              }
               stmts.set(sql, stmt)
             }
             try {
