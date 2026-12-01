@@ -3,97 +3,99 @@
   // brain-v2: the single Worker (dashboard at /, API under /api, MCP at /mcp).
   // Deploy only through `bun run scripts/v2/run.ts deploy --env <spike|prod>`, which builds,
   // runs scripts/v2/guard.ts on dist/server/wrangler.json and deploys that artifact.
-  // This file currently holds the SPIKE config (docs/single-worker-hei-dev-plan.md, 3.1).
-  "name": "brain-v2-spike",
+  // This file holds the PRODUCTION config (docs/single-worker-hei-dev-plan.md, 5.2). The custom
+  // domain brain.hei.dev is attached by `run.ts attach-domain`, never through `routes`.
+  "name": "brain-v2",
   "main": "src/server.ts",
   "account_id": "a12823016aa16d0a8dd2678b258bd751",
   "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat", "nodejs_compat_populate_process_env"],
   "observability": { "enabled": true },
-  "workers_dev": true,
+  "workers_dev": false,
+  "preview_urls": false,
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "brain-v2-spike",
-      "database_id": "7f0d72e0-4197-4a84-8c69-307c2e150595",
+      "database_name": "brain-v2",
+      "database_id": "6630e1e3-7f4d-48ad-a0e5-6142bfd34560",
       "migrations_dir": "../../packages/db/drizzle"
     }
   ],
-  "r2_buckets": [{ "binding": "BODIES", "bucket_name": "brain-v2-spike-bodies" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "7a309e65211a4521b5447cd8c9a21109" }],
+  "r2_buckets": [{ "binding": "BODIES", "bucket_name": "brain-v2-bodies" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "5e8beb80c62a4950ae99208ea90c8085" }],
   "ai": { "binding": "AI" },
   "vectorize": [
-    { "binding": "CHUNK_INDEX", "index_name": "brain-v2-spike-chunks" },
-    { "binding": "ENTITY_INDEX", "index_name": "brain-v2-spike-entities" }
+    { "binding": "CHUNK_INDEX", "index_name": "brain-v2-chunks" },
+    { "binding": "ENTITY_INDEX", "index_name": "brain-v2-entities" }
   ],
   "queues": {
     "producers": [
-      { "binding": "BACKFILL_QUEUE", "queue": "brain-v2-spike-backfill" },
-      { "binding": "REEMBED_QUEUE", "queue": "brain-v2-spike-reembed" },
-      { "binding": "VAULT_EVENTS_QUEUE", "queue": "brain-v2-spike-vault-events" },
-      { "binding": "NOTION_EVENTS_QUEUE", "queue": "brain-v2-spike-notion-events" }
+      { "binding": "BACKFILL_QUEUE", "queue": "brain-v2-backfill" },
+      { "binding": "REEMBED_QUEUE", "queue": "brain-v2-reembed" },
+      { "binding": "VAULT_EVENTS_QUEUE", "queue": "brain-v2-vault-events" },
+      { "binding": "NOTION_EVENTS_QUEUE", "queue": "brain-v2-notion-events" }
     ],
     "consumers": [
       {
-        "queue": "brain-v2-spike-backfill",
+        "queue": "brain-v2-backfill",
         "max_batch_size": 10,
         "max_batch_timeout": 30,
         "max_retries": 5,
         "max_concurrency": 10,
         "retry_delay": 30,
-        "dead_letter_queue": "brain-v2-spike-backfill-dlq"
+        "dead_letter_queue": "brain-v2-backfill-dlq"
       },
       {
-        "queue": "brain-v2-spike-reembed",
+        "queue": "brain-v2-reembed",
         "max_batch_size": 10,
         "max_batch_timeout": 30,
         "max_retries": 5,
         "max_concurrency": 10,
         "retry_delay": 30,
-        "dead_letter_queue": "brain-v2-spike-reembed-dlq"
+        "dead_letter_queue": "brain-v2-reembed-dlq"
       },
       {
-        "queue": "brain-v2-spike-vault-events",
+        "queue": "brain-v2-vault-events",
         "max_batch_size": 10,
         "max_batch_timeout": 30,
         "max_retries": 5,
         "max_concurrency": 10,
         "retry_delay": 30,
-        "dead_letter_queue": "brain-v2-spike-vault-events-dlq"
+        "dead_letter_queue": "brain-v2-vault-events-dlq"
       },
       {
-        "queue": "brain-v2-spike-notion-events",
+        "queue": "brain-v2-notion-events",
         "max_batch_size": 10,
         "max_batch_timeout": 30,
         "max_retries": 5,
         "max_concurrency": 1,
         "retry_delay": 30,
-        "dead_letter_queue": "brain-v2-spike-notion-events-dlq"
+        "dead_letter_queue": "brain-v2-notion-events-dlq"
       }
     ]
   },
   "workflows": [
     {
-      "name": "brain-v2-spike-batch-ingest",
+      "name": "brain-v2-batch-ingest",
       "binding": "BATCH_INGEST",
       "class_name": "BatchIngestWorkflow"
     },
     {
-      "name": "brain-v2-spike-session-promote",
+      "name": "brain-v2-session-promote",
       "binding": "SESSION_PROMOTE",
       "class_name": "SessionPromoteWorkflow"
     },
     {
-      "name": "brain-v2-spike-entity-extraction",
+      "name": "brain-v2-entity-extraction",
       "binding": "ENTITY_EXTRACTION",
       "class_name": "EntityExtractionWorkflow"
     },
     {
-      "name": "brain-v2-spike-enumerator",
+      "name": "brain-v2-enumerator",
       "binding": "ENUMERATOR",
       "class_name": "EnumeratorWorkflow"
     },
-    { "name": "brain-v2-spike-dream", "binding": "DREAM", "class_name": "DreamWorkflow" }
+    { "name": "brain-v2-dream", "binding": "DREAM", "class_name": "DreamWorkflow" }
   ],
   "durable_objects": {
     "bindings": [{ "name": "BRAIN_MCP", "class_name": "BrainMCP" }]
@@ -106,7 +108,7 @@
     "CLERK_PUBLISHABLE_KEY": "pk_test_ZWxlY3RyaWMtYm9uZWZpc2gtNzAuY2xlcmsuYWNjb3VudHMuZGV2JA",
     "AI_GATEWAY_ID": "default",
     "AI_PROVIDER": "@cf",
-    "DASHBOARD_URL": "https://brain-v2-spike.dominik-fretz.workers.dev",
-    "API_URL": "https://brain-v2-spike.dominik-fretz.workers.dev/api"
+    "DASHBOARD_URL": "https://brain.hei.dev",
+    "API_URL": "https://brain.hei.dev/api"
   }
 }

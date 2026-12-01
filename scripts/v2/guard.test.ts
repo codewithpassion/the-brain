@@ -35,10 +35,10 @@ describe("valid inputs", () => {
     expect(checkConfig(cfg, "spike", sets)).toEqual([])
   })
 
-  test("the committed spike config passes with the real resources.ts and fails under prod", () => {
+  test("the committed prod config passes with the real resources.ts and fails under spike", () => {
     const file = join(repo, "apps/brain/wrangler.jsonc")
-    expect(guardFile(file, "spike", DEFAULT_SETS)).toEqual([])
-    expect(guardFile(file, "prod", DEFAULT_SETS).length).toBeGreaterThan(0)
+    expect(guardFile(file, "prod", DEFAULT_SETS)).toEqual([])
+    expect(guardFile(file, "spike", DEFAULT_SETS).length).toBeGreaterThan(0)
   })
 
   test("the committed apps/api/wrangler.test.jsonc passes --env test", () => {
