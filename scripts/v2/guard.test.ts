@@ -26,13 +26,13 @@ const queues = (cfg: Config, key: "producers" | "consumers"): Record<string, unk
 const tmp = (): string => mkdtempSync(join(tmpdir(), "v2-guard-"))
 
 describe("valid inputs", () => {
-  test("the committed apps/brain/wrangler.jsonc passes --env spike with its ids recorded", () => {
+  test("the committed apps/brain/wrangler.jsonc passes --env prod with its ids recorded", () => {
     const text = readFileSync(join(repo, "apps/brain/wrangler.jsonc"), "utf8")
     const cfg = parseConfig(text) as Config
     const d1 = (cfg.d1_databases as { database_id: string }[])[0]?.database_id ?? ""
     const kv = (cfg.kv_namespaces as { id: string }[])[0]?.id ?? ""
-    const sets = { prod: SETS.prod, spike: { ...SPIKE, ids: { d1, kv } } }
-    expect(checkConfig(cfg, "spike", sets)).toEqual([])
+    const sets = { prod: { ...NEW, ids: { d1, kv } }, spike: SETS.spike }
+    expect(checkConfig(cfg, "prod", sets)).toEqual([])
   })
 
   test("the committed prod config passes with the real resources.ts and fails under spike", () => {
