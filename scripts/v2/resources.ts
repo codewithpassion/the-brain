@@ -13,6 +13,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 export const ACCOUNT_ID = "a12823016aa16d0a8dd2678b258bd751"
+/** Prefix of every account-scoped REST path. */
+export const ACCT = `/accounts/${ACCOUNT_ID}`
 export const ZONE = "hei.dev"
 export const HOST = "brain.hei.dev"
 
@@ -127,17 +129,29 @@ export const namesOf = (set: ResourceSet): string[] => {
   return names
 }
 
+/**
+ * The production part of LEGACY: what export-legacy, vectors-copy and precopy-assert read.
+ * These names are in LEGACY too, so they stay refused everywhere else.
+ */
+export const LEGACY_PROD = {
+  d1: { name: "the-brain", id: "597cc1a7-bca6-4687-8b1a-f9bb1082b37d" },
+  r2: "the-brain-bodies",
+  vectorize: { chunks: "brain-chunks", entities: "brain-entities" },
+} as const
+
 /** Protected resources (plan, "Hard constraint"). Nothing may write to these. */
 export const LEGACY = {
   account: ACCOUNT_ID,
   workers: ["brain-api", "brain-dashboard", "brain-api-staging", "hei-dev"],
-  d1: [
-    { name: "the-brain", id: "597cc1a7-bca6-4687-8b1a-f9bb1082b37d" },
-    { name: "the-brain-staging", id: "bea1a27f-8815-45ab-9c00-5e1ada124be3" },
-  ],
-  r2: ["the-brain-bodies", "the-brain-bodies-staging"],
+  d1: [LEGACY_PROD.d1, { name: "the-brain-staging", id: "bea1a27f-8815-45ab-9c00-5e1ada124be3" }],
+  r2: [LEGACY_PROD.r2, "the-brain-bodies-staging"],
   kvIds: ["3d8b770bd7424fca8f692667a756f416", "fc04b1fd751b491bb7578a0d645e318f"],
-  vectorize: ["brain-chunks", "brain-entities", "brain-chunks-staging", "brain-entities-staging"],
+  vectorize: [
+    LEGACY_PROD.vectorize.chunks,
+    LEGACY_PROD.vectorize.entities,
+    "brain-chunks-staging",
+    "brain-entities-staging",
+  ],
   queues: QUEUE_KINDS.flatMap((k) => [`brain-${k}`, `brain-${k}-dlq`]),
   workflows: [...WORKFLOW_KINDS],
   services: ["control-plane-engine-production", "control-plane-engine-staging"],
@@ -173,6 +187,3 @@ export const TEST = {
   /** Placeholder ids are made only of zeros (dashes allowed for the D1 uuid form). */
   placeholderId: /^[0-]*0[0-]*$/,
 } as const
-
-export const setFor = (env: EnvName): ResourceSet => (env === "prod" ? NEW : SPIKE)
-export const otherSetFor = (env: EnvName): ResourceSet => (env === "prod" ? SPIKE : NEW)

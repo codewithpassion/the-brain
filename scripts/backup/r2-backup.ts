@@ -4,32 +4,12 @@
 // scripts/v2/run.ts imports backupR2 and hands it a policed REST client instead of the token.
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { cfFetch } from "./cf-client"
 
 /** The two REST reads this backup makes: a JSON listing and raw object bytes. */
 export interface R2ReadClient {
   get(path: string): Promise<{ readonly ok: boolean; readonly status: number; readonly body: unknown }>
   getBytes(path: string): Promise<{ readonly ok: boolean; readonly status: number; readonly bytes: Uint8Array }>
-}
-
-/** Plain fetch client with a bearer token (the CLI's original behaviour). */
-export const fetchClient = (token: string): R2ReadClient => {
-  const get = (path: string) =>
-    fetch(`https://api.cloudflare.com/client/v4${path}`, { headers: { Authorization: `Bearer ${token}` } })
-  return {
-    async get(path) {
-      const res = await get(path)
-      const text = await res.text()
-      let parsed: unknown = text
-      try {
-        parsed = JSON.parse(text)
-      } catch {}
-      return { ok: res.ok, status: res.status, body: parsed }
-    },
-    async getBytes(path) {
-      const res = await get(path)
-      return { ok: res.ok, status: res.status, bytes: new Uint8Array(await res.arrayBuffer()) }
-    },
-  }
 }
 
 type Obj = { key: string; size: number; etag: string; last_modified: string }
@@ -89,5 +69,5 @@ if (import.meta.main) {
   const [accountId, bucket, outDir] = Bun.argv.slice(2)
   const token = process.env.CF_TOKEN
   if (!(accountId && bucket && outDir && token)) throw new Error("usage: CF_TOKEN=… bun r2-backup.ts <account> <bucket> <outDir>")
-  if (!(await backupR2(fetchClient(token), accountId, bucket, outDir))) process.exit(1)
+  if (!(await backupR2(cfFetch(token), accountId, bucket, outDir))) process.exit(1)
 }

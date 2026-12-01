@@ -8,8 +8,9 @@
 
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { field } from "./json"
 import { listPages, type Paged } from "./paging"
-import { ACCOUNT_ID, AI_GATEWAY_ID, LEGACY, ZONE } from "./resources"
+import { ACCOUNT_ID, ACCT, AI_GATEWAY_ID, LEGACY, ZONE } from "./resources"
 import type { CfRest, Log, OpOutcome } from "./types"
 
 interface Read {
@@ -19,11 +20,9 @@ interface Read {
   readonly body: unknown
 }
 
-const acct = `/accounts/${ACCOUNT_ID}`
 const enc = encodeURIComponent
 
-const resultOf = (r: Read): unknown =>
-  typeof r.body === "object" && r.body !== null && "result" in r.body ? r.body.result : undefined
+const resultOf = (r: Read): unknown => field(r.body, "result")
 
 const firstId = (r: Read): string | undefined => {
   const result = resultOf(r)
@@ -55,7 +54,7 @@ export const takeLegacySnapshot = async (
     return { path, status: r.status, ok: r.ok, body: r.body }
   }
   const select = async (dbId: string, sql: string): Promise<Read> => {
-    const path = `${acct}/d1/database/${dbId}/query`
+    const path = `${ACCT}/d1/database/${dbId}/query`
     const r = await rest.post(path, JSON.stringify({ sql }))
     if (!r.ok) note(`POST ${path} (${sql})`, r.status)
     return { path, status: r.status, ok: r.ok, body: r.body }
@@ -64,14 +63,14 @@ export const takeLegacySnapshot = async (
   const workers: Record<string, unknown> = {}
   for (const name of LEGACY.workers)
     workers[name] = {
-      deployments: await get(`${acct}/workers/scripts/${enc(name)}/deployments`),
-      versions: await get(`${acct}/workers/scripts/${enc(name)}/versions`),
+      deployments: await get(`${ACCT}/workers/scripts/${enc(name)}/deployments`),
+      versions: await get(`${ACCT}/workers/scripts/${enc(name)}/versions`),
     }
 
   const d1: Record<string, unknown> = {}
   for (const db of LEGACY.d1)
     d1[db.name] = {
-      info: await get(`${acct}/d1/database/${db.id}`),
+      info: await get(`${ACCT}/d1/database/${db.id}`),
       migrations: await select(db.id, "SELECT * FROM d1_migrations"),
     }
 
@@ -81,34 +80,34 @@ export const takeLegacySnapshot = async (
     return r
   }
 
-  const queueList = await list(`${acct}/queues`)
+  const queueList = await list(`${ACCT}/queues`)
   const queues: Record<string, unknown> = { list: queueList }
   for (const q of queueList.items) {
     if (typeof q !== "object" || q === null) continue
     const name = "queue_name" in q ? q.queue_name : undefined
     const id = "queue_id" in q ? q.queue_id : undefined
     if (typeof name === "string" && typeof id === "string" && LEGACY.queues.some((n) => n === name))
-      queues[name] = { consumers: await get(`${acct}/queues/${id}/consumers`) }
+      queues[name] = { consumers: await get(`${ACCT}/queues/${id}/consumers`) }
   }
 
   const vectorize: Record<string, unknown> = {}
   for (const name of LEGACY.vectorize)
     vectorize[name] = {
-      config: await get(`${acct}/vectorize/v2/indexes/${name}`),
-      info: await get(`${acct}/vectorize/v2/indexes/${name}/info`),
-      metadataIndexes: await get(`${acct}/vectorize/v2/indexes/${name}/metadata_index/list`),
+      config: await get(`${ACCT}/vectorize/v2/indexes/${name}`),
+      info: await get(`${ACCT}/vectorize/v2/indexes/${name}/info`),
+      metadataIndexes: await get(`${ACCT}/vectorize/v2/indexes/${name}/metadata_index/list`),
     }
 
   const r2: Record<string, unknown> = {}
   for (const name of LEGACY.r2)
     r2[name] = {
-      info: await get(`${acct}/r2/buckets/${name}`),
-      eventNotifications: await get(`${acct}/event_notifications/r2/${name}/configuration`, true),
+      info: await get(`${ACCT}/r2/buckets/${name}`),
+      eventNotifications: await get(`${ACCT}/event_notifications/r2/${name}/configuration`, true),
     }
 
-  const kv = await list(`${acct}/storage/kv/namespaces`)
-  const aiGateways = await list(`${acct}/ai-gateway/gateways`)
-  const aiDefault = await get(`${acct}/ai-gateway/gateways/${AI_GATEWAY_ID}`)
+  const kv = await list(`${ACCT}/storage/kv/namespaces`)
+  const aiGateways = await list(`${ACCT}/ai-gateway/gateways`)
+  const aiDefault = await get(`${ACCT}/ai-gateway/gateways/${AI_GATEWAY_ID}`)
 
   const zoneLookup = await get(`/zones?name=${enc(ZONE)}`)
   const zoneId = firstId(zoneLookup)
@@ -117,7 +116,7 @@ export const takeLegacySnapshot = async (
     lookup: zoneLookup,
     dnsRecords: zoneId ? await list(`/zones/${zoneId}/dns_records`) : null,
     routes: zoneId ? await get(`/zones/${zoneId}/workers/routes`) : null,
-    customDomains: await get(`${acct}/workers/domains?zone_name=${enc(ZONE)}`),
+    customDomains: await get(`${ACCT}/workers/domains?zone_name=${enc(ZONE)}`),
   }
 
   const snapshot = {

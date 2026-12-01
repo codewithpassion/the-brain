@@ -10,6 +10,7 @@
 // two of them nor a rerun into an earlier document.
 
 import { writeFileSync } from "node:fs"
+import { field } from "./json"
 import type { Log } from "./types"
 
 export const ALLOWED_HOSTS = ["brain-v2-spike.dominik-fretz.workers.dev", "brain.hei.dev"] as const
@@ -85,9 +86,6 @@ export interface LoadOptions {
   readonly count?: number
   readonly bytes?: number
 }
-
-const field = (o: unknown, k: string): unknown =>
-  typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined
 
 /** Posts the transcripts concurrently. ok only if every one is accepted with its own id. */
 export const ingestLoad = async (

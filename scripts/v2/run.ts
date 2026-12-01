@@ -29,15 +29,19 @@ import { basename, dirname, join, resolve } from "node:path"
 import { spawn as spawnProcess } from "bun"
 import { backupD1 } from "../backup/d1-backup"
 import { backupR2 } from "../backup/r2-backup"
-import { DEFAULT_SETS, type GuardSets, guardFile } from "./guard"
+import { DEFAULT_SETS, type GuardSets, guardFile, otherNames } from "./guard"
+import { field, isRec } from "./json"
 import { takeLegacySnapshot } from "./legacy-snapshot"
 import { listPages } from "./paging"
+import { objectPath } from "./r2-upload"
 import {
   ACCOUNT_ID,
+  ACCT,
   type EnvName,
   HOST,
   isLegacy,
   LEGACY,
+  LEGACY_PROD,
   METADATA_INDEXES,
   namesOf,
   normName,
@@ -95,7 +99,6 @@ export const BRAIN_CONFIG = "apps/brain/wrangler.jsonc"
 export const ARTIFACT = "apps/brain/dist/server/wrangler.json"
 export const DEFAULT_LEDGER = join(homedir(), "backups", "the-brain", "v2-ledger.ndjson")
 const API = "https://api.cloudflare.com/client/v4"
-const ACCT = `/accounts/${ACCOUNT_ID}`
 
 /** A request, argv or config the safety rules reject. Logged as `refused` in the ledger. */
 export class RefusedError extends Error {}
@@ -142,9 +145,8 @@ export const parseArgs = (argv: readonly string[]): Parsed => {
   return { op, env, args }
 }
 
-/** Names the runner refuses under `env`: the other environment's whole set, in normName form. */
-export const otherNames = (env: EnvName, sets: GuardSets): ReadonlySet<string> =>
-  normSet(namesOf(env === "prod" ? sets.spike : sets.prod))
+/** Names the runner refuses under `env` (guard.ts, shared with the config guard). */
+export { otherNames }
 
 /** Throws unless every argv element (and the value after any `=`) is clear of refused names. */
 export const checkArgv = (
@@ -214,14 +216,7 @@ const d1Select = (id: string): Rule => rule("POST", `d1/database/${id}/query`, "
 const getByIds = (idx: string): Rule =>
   rule("POST", `vectorize/v2/indexes/${idx}/get_by_ids`, "json")
 const ownIndexes = (set: ResourceSet): string[] => [set.vectorize.chunks, set.vectorize.entities]
-const LEGACY_PROD_INDEXES = LEGACY.vectorize.filter((n) => !n.endsWith("-staging"))
-const LEGACY_PROD_BUCKET = "the-brain-bodies"
-
-export const legacyD1 = (): { readonly name: string; readonly id: string } => {
-  const db = LEGACY.d1.find((d) => d.name === "the-brain")
-  if (!db) throw new Error("LEGACY has no the-brain D1")
-  return db
-}
+const LEGACY_PROD_INDEXES = Object.values(LEGACY_PROD.vectorize)
 
 /** attach-domain's two writes, byte for byte. */
 export const attachBodies = (): { readonly changeset: string; readonly records: string } => {
@@ -246,7 +241,7 @@ const policy = (legacyRead: boolean, anyGet: boolean, rules: readonly Rule[]): R
 /** The allowlist of each op's client, built from the env's own set. */
 export const policiesFor = (set: ResourceSet) => {
   const own = ownIndexes(set)
-  const theBrain = legacyD1().id
+  const theBrain = LEGACY_PROD.d1.id
   const legacyIndexReads = LEGACY_PROD_INDEXES.flatMap((idx) => [
     rule("GET", `vectorize/v2/indexes/${idx}`, "none"),
     rule("GET", `vectorize/v2/indexes/${idx}/**`, "none"),
@@ -264,8 +259,8 @@ export const policiesFor = (set: ResourceSet) => {
     ),
     exportLegacy: policy(true, false, [
       d1Select(theBrain),
-      rule("GET", `r2/buckets/${LEGACY_PROD_BUCKET}/objects`, "none"),
-      rule("GET", `r2/buckets/${LEGACY_PROD_BUCKET}/objects/**`, "none"),
+      rule("GET", `r2/buckets/${LEGACY_PROD.r2}/objects`, "none"),
+      rule("GET", `r2/buckets/${LEGACY_PROD.r2}/objects/**`, "none"),
     ]),
     readback: policy(false, false, [d1Select(set.ids.d1)]),
     attachDomain: policy(
@@ -360,9 +355,6 @@ export const isSingleSelect = (sql: string): boolean =>
 /** One statement starting with INSERT; no `;` anywhere outside literals and comments. */
 export const isSingleInsert = (sql: string): boolean =>
   /^\s*insert\b/i.test(oneStatement(sql) ?? "")
-
-const isRec = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
 
 const parseJson = (body: RestBody | undefined, what: string): unknown => {
   if (typeof body !== "string") throw new RefusedError(`${what}: body must be JSON text`)
@@ -737,13 +729,9 @@ const makeCtx = (env: EnvName, deps: Deps): Ctx => {
 }
 
 const resultList = (r: RestResult): unknown[] => {
-  const result =
-    typeof r.body === "object" && r.body !== null && "result" in r.body ? r.body.result : undefined
+  const result = field(r.body, "result")
   return Array.isArray(result) ? result : []
 }
-
-const field = (v: unknown, key: string): unknown =>
-  typeof v === "object" && v !== null && key in v ? (v as Record<string, unknown>)[key] : undefined
 
 const escapeRe = (s: string): string => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")
 
@@ -989,15 +977,17 @@ export const validateManifest = (lines: readonly string[]): string[] => {
   return files
 }
 
+/** The entries a resume log (one per line, appended after each success) already holds. */
+const readLoaded = (logPath: string): Set<string> =>
+  new Set(existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [])
+
 const d1LoadManifest = async (ctx: Ctx, dirArg: string): Promise<OpOutcome> => {
   const dir = resolve(dirArg)
   const files = validateManifest(readFileSync(join(dir, "manifest.txt"), "utf8").split("\n"))
   ctx.guard(BRAIN_CONFIG)
   // Keyed by the target D1 id, so a spike load of the same directory never marks prod files done.
   const logPath = join(dir, `loaded.${ctx.set.ids.d1}.log`)
-  const loaded = new Set(
-    existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [],
-  )
+  const loaded = readLoaded(logPath)
   let done = 0
   for (const f of files) {
     if (loaded.has(f)) {
@@ -1034,9 +1024,7 @@ const d1ParamInsert = async (ctx: Ctx, fileArg: string): Promise<OpOutcome> => {
   const rest = ctx.rest(ctx.policies.d1ParamInsert)
   const path = `${ACCT}/d1/database/${ctx.set.ids.d1}/query`
   const logPath = `${file}.loaded.${ctx.set.ids.d1}.log`
-  const loaded = new Set(
-    existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean) : [],
-  )
+  const loaded = readLoaded(logPath)
   const lines = readFileSync(file, "utf8").split("\n")
   let done = 0
   for (const [i, line] of lines.entries()) {
@@ -1059,14 +1047,14 @@ const exportLegacy = async (ctx: Ctx, dirArg: string): Promise<OpOutcome> => {
   if (!emptyOrNew(dir)) return { ok: false, summary: `${dir} is not empty` }
   mkdirSync(dir, { recursive: true })
   const rest = ctx.rest(ctx.policies.exportLegacy)
-  const db = legacyD1()
+  const db = LEGACY_PROD.d1
   ctx.log(`export-legacy: D1 ${db.name} (${db.id})`)
   if (!(await backupD1(rest, ACCOUNT_ID, db.id, join(dir, "d1-the-brain.sqlite"), ctx.log)))
     return { ok: false, summary: "d1 backup: row counts differ" }
-  ctx.log(`export-legacy: R2 ${LEGACY_PROD_BUCKET}`)
-  if (!(await backupR2(rest, ACCOUNT_ID, LEGACY_PROD_BUCKET, join(dir, "r2"), ctx.log)))
+  ctx.log(`export-legacy: R2 ${LEGACY_PROD.r2}`)
+  if (!(await backupR2(rest, ACCOUNT_ID, LEGACY_PROD.r2, join(dir, "r2"), ctx.log)))
     return { ok: false, summary: "r2 backup: some objects failed" }
-  return { ok: true, summary: `exported the-brain and ${LEGACY_PROD_BUCKET} to ${dir}` }
+  return { ok: true, summary: `exported the-brain and ${LEGACY_PROD.r2} to ${dir}` }
 }
 
 /** readback: d1-backup in-process on a client that may only SELECT from the env's own D1. */
@@ -1093,8 +1081,7 @@ const d1SelectOp = async (ctx: Ctx, sql: string): Promise<OpOutcome> => {
   if (!sql.trim()) throw new UsageError("d1-select needs a SELECT statement")
   const rest = ctx.rest(ctx.policies.readback)
   const r = await rest.post(`${ACCT}/d1/database/${ctx.set.ids.d1}/query`, JSON.stringify({ sql }))
-  const first = Array.isArray(field(r.body, "result")) ? (field(r.body, "result") as unknown[])[0] : undefined
-  const rows = field(first, "results")
+  const rows = field(resultList(r)[0], "results")
   if (!(r.ok && Array.isArray(rows))) return { ok: false, summary: `query failed (${r.status})` }
   for (const row of rows) ctx.log(JSON.stringify(row))
   return { ok: true, summary: `${rows.length} row(s)` }
@@ -1195,7 +1182,7 @@ const deleteSpike = async (ctx: Ctx): Promise<OpOutcome> => {
     for (const o of resultList(list)) {
       const key = field(o, "key")
       if (typeof key !== "string") continue
-      const del = await rest.del(`${objects}/${key.split("/").map(encodeURIComponent).join("/")}`)
+      const del = await rest.del(objectPath(set.r2, key))
       if (!del.ok) return { ok: false, summary: `delete ${set.r2}/${key} failed (${del.status})` }
       removed++
     }

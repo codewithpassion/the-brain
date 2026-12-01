@@ -1281,10 +1281,7 @@ export class ScopedDB {
   }
 
   /** Child part document ids of an oversized split (§4.3, W4.5). `liveOnly` excludes soft-deleted. */
-  private async childPartDocIds(
-    documentId: string,
-    opts: { liveOnly: boolean },
-  ): Promise<string[]> {
+  async childPartDocIds(documentId: string, opts: { liveOnly: boolean }): Promise<string[]> {
     const rows = await this.db
       .select({ id: documents.id })
       .from(documents)

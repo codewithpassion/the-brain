@@ -13,13 +13,12 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { field } from "./json"
+import { listR2Objects } from "./paging"
 import { objectPath, r2Dir, readManifest } from "./r2-upload"
-import { ACCOUNT_ID, type ResourceSet } from "./resources"
+import { ACCT, type ResourceSet } from "./resources"
 import type { CfRest, CheckRun, OpOutcome } from "./types"
 import { KINDS, openExportDb, REPORT_FILE, type VectorsReport } from "./vectors-copy"
-
-const get = (o: unknown, k: string): unknown =>
-  typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined
 
 const BACKFILL_KEY = /^[^/]+\/audit\/\d{4}-\d{2}\/[^/]+-migration-backfill\.ndjson$/
 const D1_PAGE = 5000
@@ -33,24 +32,14 @@ interface Listed {
 }
 
 const listBucket = async (rest: CfRest, bucket: string): Promise<Map<string, Listed>> => {
-  const base = `/accounts/${ACCOUNT_ID}/r2/buckets/${bucket}/objects?per_page=1000`
   const out = new Map<string, Listed>()
-  let cursor: string | undefined
-  do {
-    const r = await rest.get(`${base}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)
-    const result = get(r.body, "result")
-    if (!(r.ok && Array.isArray(result))) throw new Error(`listing ${bucket} failed (${r.status})`)
-    for (const o of result) {
-      const key = get(o, "key")
-      const size = get(o, "size")
-      const etag = get(o, "etag")
-      if (typeof key === "string" && typeof size === "number" && typeof etag === "string")
-        out.set(key, { size, etag: bareEtag(etag) })
-    }
-    const info = get(r.body, "result_info")
-    const next = get(info, "cursor")
-    cursor = get(info, "is_truncated") === true && typeof next === "string" ? next : undefined
-  } while (cursor)
+  for (const o of await listR2Objects(rest, bucket)) {
+    const key = field(o, "key")
+    const size = field(o, "size")
+    const etag = field(o, "etag")
+    if (typeof key === "string" && typeof size === "number" && typeof etag === "string")
+      out.set(key, { size, etag: bareEtag(etag) })
+  }
   return out
 }
 
@@ -63,18 +52,18 @@ const d1All = async (
   set: ResourceSet,
   select: string,
 ): Promise<Record<string, unknown>[]> => {
-  const path = `/accounts/${ACCOUNT_ID}/d1/database/${set.ids.d1}/query`
+  const path = `${ACCT}/d1/database/${set.ids.d1}/query`
   const rows: Record<string, unknown>[] = []
   let after = 0
   for (;;) {
     const sql = `${select} AND rowid > ? ORDER BY rowid LIMIT ${D1_PAGE}`
     const r = await rest.post(path, JSON.stringify({ sql, params: [after] }))
-    const results = get(get(r.body, "result"), "0")
-    const page = get(results, "results")
+    const results = field(field(r.body, "result"), "0")
+    const page = field(results, "results")
     if (!(r.ok && Array.isArray(page))) throw new Error(`D1 query failed (${r.status}): ${sql}`)
     rows.push(...(page as Record<string, unknown>[]))
     const last = page.at(-1)
-    const r2 = get(last, "r")
+    const r2 = field(last, "r")
     if (page.length < D1_PAGE || typeof r2 !== "number") return rows
     after = r2
   }

@@ -14,33 +14,30 @@
 //    did not return (removed when there are none).
 // The metadata indexes are created by `run.ts create`, not here.
 
-import { Database } from "bun:sqlite"
+import type { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { SOURCE_FILE } from "./check-d1"
+import { openImmutable } from "./d1-gen"
+import { field } from "./json"
 import { pacer, retrying, type Sleep } from "./r2-upload"
-import { ACCOUNT_ID, type ResourceSet } from "./resources"
+import { ACCT, LEGACY_PROD, type ResourceSet } from "./resources"
 import type { OpOutcome, RestResult, VectorsCopyRun } from "./types"
-
-const SQLITE_OPEN_READONLY = 0x01
-const SQLITE_OPEN_URI = 0x40
 
 /** The export's D1 file: `d1-the-brain.sqlite` as export-legacy writes it (check-d1.ts reads the same), else the plan's `d1.sqlite`. */
 export const exportDbPath = (dir: string): string => {
-  const found = ["d1-the-brain.sqlite", "d1.sqlite"].map((f) => join(dir, f)).find(existsSync)
+  const found = [SOURCE_FILE, "d1.sqlite"].map((f) => join(dir, f)).find(existsSync)
   if (!found) throw new Error(`${dir} has neither d1.sqlite nor d1-the-brain.sqlite`)
   return found
 }
 
 /** Opens the export read-only with immutable=1, so nothing (not even a WAL) is written. */
-export const openExportDb = (dir: string): Database => {
-  const path = encodeURI(exportDbPath(dir)).replaceAll("?", "%3F").replaceAll("#", "%23")
-  return new Database(`file:${path}?immutable=1`, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
-}
+export const openExportDb = (dir: string): Database => openImmutable(exportDbPath(dir))
 
 export const KINDS = ["chunks", "entities"] as const
 export type Kind = (typeof KINDS)[number]
 
-const LEGACY_INDEX: Record<Kind, string> = { chunks: "brain-chunks", entities: "brain-entities" }
+const LEGACY_INDEX: Record<Kind, string> = LEGACY_PROD.vectorize
 
 /** Ruling 22: the vectors worth copying. Vector ids are the row ids. */
 export const ID_SQL: Record<Kind, string> = {
@@ -52,7 +49,7 @@ export const ID_SQL: Record<Kind, string> = {
 
 const ownIndex = (set: ResourceSet, kind: Kind): string => set.vectorize[kind]
 const indexPath = (name: string, tail: string): string =>
-  `/accounts/${ACCOUNT_ID}/vectorize/v2/indexes/${name}/${tail}`
+  `${ACCT}/vectorize/v2/indexes/${name}/${tail}`
 
 interface KindProgress {
   upserted: string[]
@@ -94,9 +91,6 @@ export const GAPS_FILE = join("recovery", "vector-gaps.sql")
 
 const UNIT = 500
 const GAP_IDS_PER_STATEMENT = 500
-
-const get = (o: unknown, k: string): unknown =>
-  typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined
 
 const chunk = <T>(xs: readonly T[], n: number): T[][] => {
   const out: T[][] = []
@@ -180,7 +174,7 @@ export const copyVectors = async (
       await pace()
       return call()
     }, opts.sleep)
-  const resultOf = (r: RestResult): unknown => get(r.body, "result")
+  const resultOf = (r: RestResult): unknown => field(r.body, "result")
 
   // Copy: get_by_ids from the old index, upsert into the env's index, unit by unit.
   for (const kind of KINDS) {
@@ -213,10 +207,10 @@ export const copyVectors = async (
           if (got.length >= batch.length) break
         }
         for (const v of result) {
-          const id = get(v, "id")
-          const values = get(v, "values")
-          const metadata = get(v, "metadata")
-          const ns = get(v, "namespace") || get(metadata, "tenant_id")
+          const id = field(v, "id")
+          const values = field(v, "values")
+          const metadata = field(v, "metadata")
+          const ns = field(v, "namespace") || field(metadata, "tenant_id")
           if (typeof id !== "string" || !batch.includes(id))
             return {
               ok: false,
@@ -247,7 +241,7 @@ export const copyVectors = async (
         const r = await paced(() =>
           rest.post(indexPath(target[kind], "upsert"), ndjson, "application/x-ndjson"),
         )
-        const mutationId = get(resultOf(r), "mutationId")
+        const mutationId = field(resultOf(r), "mutationId")
         if (!(r.ok && typeof mutationId === "string"))
           return { ok: false, summary: `upsert into ${target[kind]} failed (${r.status})` }
         kp.lastMutationId = mutationId
@@ -270,7 +264,7 @@ export const copyVectors = async (
     const deadline = opts.now() + opts.pollTimeoutMs
     while (!mutationReached && opts.now() < deadline) {
       const r = await paced(() => rest.get(indexPath(target[kind], "info")))
-      if (r.ok && get(resultOf(r), "processedUpToMutation") === kp.lastMutationId)
+      if (r.ok && field(resultOf(r), "processedUpToMutation") === kp.lastMutationId)
         mutationReached = true
       else await opts.sleep(opts.pollIntervalMs)
     }
@@ -291,8 +285,8 @@ export const copyVectors = async (
           return `read-back get_by_ids on ${target[kind]} failed (${r.status})`
         const expected = tenants[kind]
         for (const v of result) {
-          const id = get(v, "id")
-          const ns = get(v, "namespace")
+          const id = field(v, "id")
+          const ns = field(v, "namespace")
           if (
             typeof id === "string" &&
             batch.includes(id) &&

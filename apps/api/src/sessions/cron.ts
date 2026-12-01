@@ -15,6 +15,7 @@
  */
 
 import {
+  type AuditExportCursorStore,
   auditExport,
   createSessionServices,
   findIdleSessions,
@@ -90,11 +91,6 @@ export const runIdlePromotionSweep = async (
     }
   }
   return idle.length
-}
-
-export interface AuditExportCursorStore {
-  get(tenantId: string): Promise<string>
-  set(tenantId: string, cursor: string): Promise<void>
 }
 
 /**

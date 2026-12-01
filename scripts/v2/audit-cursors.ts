@@ -11,8 +11,10 @@
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { field } from "./json"
+import { listR2Objects } from "./paging"
 import { objectPath, r2Dir, retrying, type Sleep } from "./r2-upload"
-import { ACCOUNT_ID } from "./resources"
+import { ACCT } from "./resources"
 import type { AuditCursorsRun, CfRest, OpOutcome } from "./types"
 import { openExportDb } from "./vectors-copy"
 
@@ -41,15 +43,12 @@ export const archiveLine = (r: AuditRow): string =>
 const BACKFILL_SUFFIX = "-migration-backfill.ndjson"
 export const REPORT_FILE = "audit-report.json"
 
-const get = (o: unknown, k: string): unknown =>
-  typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined
-
 const idsOf = (ndjson: string): string[] =>
   ndjson
     .split("\n")
     .filter((l) => l.trim())
     .map((l) => {
-      const id = get(JSON.parse(l), "id")
+      const id = field(JSON.parse(l), "id")
       if (typeof id !== "string") throw new Error(`audit line without id: ${l.slice(0, 80)}`)
       return id
     })
@@ -63,27 +62,13 @@ const ndjsonFiles = (root: string): string[] => {
 
 /** Keys of earlier backfill objects for a tenant in the env's bucket (cursor-paged listing). */
 const listBackfills = async (rest: CfRest, bucket: string, tenant: string): Promise<string[]> => {
-  const base = `/accounts/${ACCOUNT_ID}/r2/buckets/${bucket}/objects?per_page=1000&prefix=${encodeURIComponent(`${tenant}/audit/`)}`
-  const keys: string[] = []
-  let cursor: string | undefined
-  do {
-    const r = await rest.get(`${base}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)
-    const result = get(r.body, "result")
-    if (!(r.ok && Array.isArray(result))) throw new Error(`listing ${bucket} failed (${r.status})`)
-    for (const o of result) {
-      const key = get(o, "key")
-      if (
-        typeof key === "string" &&
-        key.startsWith(`${tenant}/audit/`) &&
-        key.endsWith(BACKFILL_SUFFIX)
-      )
-        keys.push(key)
-    }
-    const info = get(r.body, "result_info")
-    const next = get(info, "cursor")
-    cursor = get(info, "is_truncated") === true && typeof next === "string" ? next : undefined
-  } while (cursor)
-  return keys
+  const prefix = `${tenant}/audit/`
+  return (await listR2Objects(rest, bucket, prefix))
+    .map((o) => field(o, "key"))
+    .filter(
+      (key): key is string =>
+        typeof key === "string" && key.startsWith(prefix) && key.endsWith(BACKFILL_SUFFIX),
+    )
 }
 
 const readObjectIds = async (rest: CfRest, bucket: string, key: string): Promise<string[]> => {
@@ -182,7 +167,7 @@ export const auditCursors = async (
   for (const [tenant, t] of Object.entries(report)) {
     if (t.cursor === null) continue
     const key = encodeURIComponent(`audit-export-cursor:${tenant}`)
-    const path = `/accounts/${ACCOUNT_ID}/storage/kv/namespaces/${set.ids.kv}/values/${key}`
+    const path = `${ACCT}/storage/kv/namespaces/${set.ids.kv}/values/${key}`
     const cursor = t.cursor
     const r = await retrying(() => rest.put(path, cursor, "text/plain"), opts.sleep)
     if (!r.ok) return { ok: false, summary: `KV cursor for ${tenant} failed (${r.status})` }

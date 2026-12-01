@@ -26,9 +26,9 @@ import { principalFromMessage } from "./backfill/tenant"
 import { isDuplicateInstanceError } from "./dream/dispatch"
 import { DreamRunStore } from "./dream/runs"
 import type { BrainBindings } from "./env"
-import type { BatchIngestParams } from "./ingest"
+import { type BatchIngestParams, liveChunkTiers, markFailed } from "./ingest"
 import { deleteBackingDoc, syncBackingDoc } from "./pages/backing-doc"
-import { chunks, documents, dreamRuns } from "./schema"
+import { documents, dreamRuns } from "./schema"
 import type { BrainDrizzle } from "./scoped/db"
 import { createScopedServices, type ScopedServices } from "./services"
 import { listTenantIds } from "./sessions/idle"
@@ -225,7 +225,7 @@ export const sweepIngest = async (deps: IngestSweepDeps): Promise<IngestSweepRes
         continue
       }
       const reason = `sweeper: gave up after ${SWEEP_MAX_ATTEMPTS} attempts`
-      if (await failFamily(services, row.id, owner, reason)) result.failed.push(row.id)
+      if (await markFailed(services, row.id, owner, reason)) result.failed.push(row.id)
       continue
     }
     if (inFlight >= SWEEP_MAX_IN_FLIGHT) continue
@@ -244,21 +244,9 @@ export const sweepIngest = async (deps: IngestSweepDeps): Promise<IngestSweepRes
   }
 
   if (deps.dream !== undefined) {
-    await sweepDream(deps, deps.dream, now, statusOf, budgetLeft, result)
+    await sweepDream({ ...deps, servicesFor }, deps.dream, now, statusOf, budgetLeft, result)
   }
   return result
-}
-
-/** Mark the root and its live parts failed, fenced on `owner`. */
-const failFamily = async (
-  services: ScopedServices,
-  rootId: string,
-  owner: string,
-  reason: string,
-): Promise<boolean> => {
-  const { children } = await services.db.readIngestFamily(rootId)
-  const parts = children.filter((c) => c.deletedAt === null).map((c) => c.id)
-  return services.db.markIngestFailed([rootId, ...parts], rootId, owner, reason)
 }
 
 /** Dispatch one claimed document under instance id `owner`. */
@@ -280,7 +268,7 @@ const recover = async (
     dispatched = true
   }
   const failClosed = async (reason: string): Promise<void> => {
-    if (await failFamily(services, row.id, owner, `sweeper: ${reason}`)) result.failed.push(row.id)
+    if (await markFailed(services, row.id, owner, `sweeper: ${reason}`)) result.failed.push(row.id)
   }
 
   if (row.sourceKind === "page" && row.sourceId !== null) {
@@ -330,18 +318,7 @@ const recover = async (
     await failClosed(`origin '${row.origin}' is not recoverable`)
     return
   }
-  const { children } = await services.db.readIngestFamily(row.id)
-  const familyIds = [row.id, ...children.map((c) => c.id)]
-  const tiers = await deps.db
-    .selectDistinct({ visibility: chunks.visibility, teamId: chunks.teamId, userId: chunks.userId })
-    .from(chunks)
-    .where(
-      and(
-        eq(chunks.tenantId, principal.tenantId),
-        inArray(chunks.documentId, familyIds),
-        isNull(chunks.deletedAt),
-      ),
-    )
+  const tiers = liveChunkTiers(await services.db.readIngestFamily(row.id))
   const tier = tiers[0]
   if (tier === undefined) {
     await failClosed("no chunks to derive the access tier from")

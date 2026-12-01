@@ -2,8 +2,10 @@
  * Sessions + governance surfaces for the deployed Worker (PRD §8/§7). The orchestrator mounts
  * the route handlers + cron handlers + the `SessionPromoteWorkflow` from here.
  */
+
+export type { AuditExportCursorStore } from "@brain/db"
 export type { SessionBindings } from "./bindings"
-export type { AuditExportCursorStore, IdleSweepOptions } from "./cron"
+export type { IdleSweepOptions } from "./cron"
 export {
   DEFAULT_IDLE_MINUTES,
   runAuditExportSweep,

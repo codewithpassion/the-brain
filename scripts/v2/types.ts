@@ -8,7 +8,6 @@
 //   scripts/v2/check.ts          export const run: CheckRun
 //   scripts/v2/d1-gen.ts         export const run: D1GenRun (standalone, no Cloudflare access;
 //                                the plan runs it directly, not through run.ts)
-// Until the file exists the runner fails the op with "not implemented yet".
 //
 // Modules never build their own fetch or spawn. They get a policed client, so every request is
 // checked against LEGACY, the other environment's names and the op's allowlist before it is

@@ -20,6 +20,7 @@
 
 import { readFileSync } from "node:fs"
 import { JSONC } from "bun"
+import { isRec as isRecord } from "./json"
 import {
   ACCOUNT_ID,
   AI_GATEWAY_ID,
@@ -133,8 +134,6 @@ const SPIKE_CRONS = ["*/5 * * * *"]
 
 type Rec = Record<string, unknown>
 
-const isRecord = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v)
-
 /** Empty means absent for every rule: undefined, null, false, "", [] or an object of empties. */
 export const isEmpty = (v: unknown): boolean => {
   if (v === undefined || v === null || v === false || v === "") return true
@@ -186,7 +185,8 @@ const compareSet = (
   if (missing.length) errors.push(`${label}: missing ${missing.join(", ")}`)
 }
 
-const otherNames = (env: GuardEnv, sets: GuardSets): ReadonlySet<string> => {
+/** Names refused under `env`: the other env's whole set (both for "test"), in normName form. */
+export const otherNames = (env: GuardEnv, sets: GuardSets): ReadonlySet<string> => {
   if (env === "prod") return normSet(namesOf(sets.spike))
   if (env === "spike") return normSet(namesOf(sets.prod))
   return normSet([...namesOf(sets.prod), ...namesOf(sets.spike)])

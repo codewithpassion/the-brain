@@ -27,7 +27,8 @@ import {
   resetSql,
   walEmpty,
 } from "./d1-gen"
-import { ACCOUNT_ID, type ResourceSet } from "./resources"
+import { field, isRec } from "./json"
+import { ACCT, type ResourceSet } from "./resources"
 import type { CfRest, CheckRun, Log, OpOutcome } from "./types"
 
 export type CheckArgs = Parameters<CheckRun>[0]
@@ -96,11 +97,6 @@ export const ORPHANS: readonly {
 
 class D1QueryError extends Error {}
 
-const isRec = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v)
-
-const get = (v: unknown, k: string): unknown => (isRec(v) ? v[k] : undefined)
-
 /** One SELECT on the env's own D1 through REST; throws D1QueryError on any failure. */
 export const d1Query = async (
   rest: CfRest,
@@ -109,13 +105,13 @@ export const d1Query = async (
   params?: readonly (string | number)[],
 ): Promise<Record<string, unknown>[]> => {
   const body = JSON.stringify(params ? { sql, params } : { sql })
-  const r = await rest.post(`/accounts/${ACCOUNT_ID}/d1/database/${d1Id}/query`, body)
-  const result = get(r.body, "result")
-  if (!(r.ok && get(r.body, "success") === true && Array.isArray(result))) {
-    const why = JSON.stringify(get(r.body, "errors") ?? r.body).slice(0, 300)
+  const r = await rest.post(`${ACCT}/d1/database/${d1Id}/query`, body)
+  const result = field(r.body, "result")
+  if (!(r.ok && field(r.body, "success") === true && Array.isArray(result))) {
+    const why = JSON.stringify(field(r.body, "errors") ?? r.body).slice(0, 300)
     throw new D1QueryError(`D1 ${r.status} for ${sql.slice(0, 120)}: ${why}`)
   }
-  const rows = get(result[0], "results")
+  const rows = field(result[0], "results")
   return Array.isArray(rows) ? rows.filter(isRec) : []
 }
 
@@ -153,8 +149,8 @@ export const pickReadback = (dir: string, d1Id: string): string | null => {
     } catch {
       continue
     }
-    const takenAt = get(parsed, "takenAt")
-    if (get(parsed, "databaseId") !== d1Id || typeof takenAt !== "string") continue
+    const takenAt = field(parsed, "takenAt")
+    if (field(parsed, "databaseId") !== d1Id || typeof takenAt !== "string") continue
     const file = join(dir, f.slice(0, -".counts.json".length))
     if (existsSync(file) && (best === null || takenAt > best.takenAt)) best = { file, takenAt }
   }
@@ -212,8 +208,8 @@ const manifestProblems = (dir: string): string[] => {
   const path = join(dir, "r2", "manifest.json")
   if (!existsSync(path)) return [`${path} is missing`]
   const m: unknown = JSON.parse(readFileSync(path, "utf8"))
-  const objects = get(m, "objects")
-  const failures = get(m, "failures")
+  const objects = field(m, "objects")
+  const failures = field(m, "failures")
   if (!Array.isArray(objects)) return [`${path} has no objects list`]
   const out: string[] = []
   if (Array.isArray(failures) && failures.length > 0)

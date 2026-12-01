@@ -110,6 +110,41 @@ const parseTags = (raw: string | null | undefined): string[] => {
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+/** A result that indexed nothing: superseded, or failed. */
+const emptyResult = (
+  documentId: string,
+  status: BatchIngestResult["status"],
+): BatchIngestResult => ({ documentId, chunkCount: 0, status, partDocumentIds: [] })
+
+/** The `indexed` result of a finalized plan; `partDocumentIds` excludes the root. */
+const indexedResult = (
+  documentId: string,
+  plan: Extract<IngestPlan, { kind: "planned" }>,
+): BatchIngestResult => ({
+  documentId,
+  chunkCount: plan.chunkCount,
+  status: "indexed",
+  partDocumentIds: plan.parts.map((p) => p.documentId).filter((id) => id !== documentId),
+})
+
+/** An access tier: the visibility, team and author a chunk row carries. */
+export interface ChunkTier {
+  visibility: string
+  teamId: string | null
+  userId: string | null
+}
+
+/** The distinct access tiers of a family's live chunks (empty when it has none). */
+export const liveChunkTiers = (family: IngestFamily): ChunkTier[] => {
+  const tiers = new Map<string, ChunkTier>()
+  for (const c of family.chunks) {
+    if (c.deletedAt !== null) continue
+    const tier = { visibility: c.visibility, teamId: c.teamId, userId: c.userId }
+    tiers.set(JSON.stringify(tier), tier)
+  }
+  return [...tiers.values()]
+}
+
 /** A planned chunk row before insert. */
 interface PlannedChunk {
   id: string
@@ -241,7 +276,7 @@ export const planAndInsertChunks = async (
     family = { children: [], chunks: [] }
   }
 
-  const owners = await resolvePartOwners(services, params, documentId, parts, family)
+  const owners = await resolvePartOwners(services, params, documentId, parent, parts, family)
   const existing = new Map(family.chunks.map((row) => [row.id, row]))
   const embedChunkIds: string[] = []
   const partPlans: IngestPartPlan[] = []
@@ -350,8 +385,7 @@ export const markFailed = async (
   owner: string,
   error: string,
 ): Promise<boolean> => {
-  const { children } = await services.db.readIngestFamily(rootId)
-  const parts = children.filter((c) => c.deletedAt === null).map((c) => c.id)
+  const parts = await services.db.childPartDocIds(rootId, { liveOnly: true })
   return services.db.markIngestFailed([rootId, ...parts], rootId, owner, error)
 }
 
@@ -368,12 +402,6 @@ export const runBatchIngestCore = async (
 ): Promise<BatchIngestResult> => {
   const { documentId } = params
   const owner = `inline-${crypto.randomUUID()}`
-  const result = (status: BatchIngestResult["status"]): BatchIngestResult => ({
-    documentId,
-    chunkCount: 0,
-    status,
-    partDocumentIds: [],
-  })
   await services.db.claimIngest(documentId, owner, params)
   let plan: IngestPlan
   try {
@@ -382,27 +410,24 @@ export const runBatchIngestCore = async (
     await markFailed(services, documentId, owner, errorMessage(err))
     throw err
   }
-  if (plan.kind === "not-owner") return result("superseded")
+  if (plan.kind === "not-owner") return emptyResult(documentId, "superseded")
   if (plan.kind === "failed") {
     await markFailed(services, documentId, owner, plan.error)
     if (plan.reason === "unsupported") throw new UnsupportedContentTypeError(params.contentType)
     if (plan.reason === "missing-body") throw new Error(plan.error)
-    return result("failed")
+    return emptyResult(documentId, "failed")
   }
   try {
     for (let i = 0; i < plan.embedChunkIds.length; i += EMBED_BATCH_SIZE) {
       const batch = plan.embedChunkIds.slice(i, i + EMBED_BATCH_SIZE)
-      if (!(await embedBatch(services, documentId, owner, batch))) return result("superseded")
+      if (!(await embedBatch(services, documentId, owner, batch))) {
+        return emptyResult(documentId, "superseded")
+      }
     }
     if (!(await finalizeParts(services, documentId, owner, plan.parts))) {
-      return result("superseded")
+      return emptyResult(documentId, "superseded")
     }
-    return {
-      documentId,
-      chunkCount: plan.chunkCount,
-      status: "indexed",
-      partDocumentIds: plan.parts.map((p) => p.documentId).filter((id) => id !== documentId),
-    }
+    return indexedResult(documentId, plan)
   } catch (err) {
     await markFailed(services, documentId, owner, errorMessage(err))
     throw err
@@ -425,12 +450,6 @@ export const runSteppedIngest = async (
   extract?: (documentId: string) => Promise<unknown>,
 ): Promise<BatchIngestResult> => {
   const { documentId } = params
-  const result = (status: BatchIngestResult["status"]): BatchIngestResult => ({
-    documentId,
-    chunkCount: 0,
-    status,
-    partDocumentIds: [],
-  })
   await step.do("claim", INGEST_STEP_CONFIG, () =>
     services.db.claimIngest(documentId, owner, params),
   )
@@ -441,7 +460,7 @@ export const runSteppedIngest = async (
     const plan = await step.do("chunk", INGEST_STEP_CONFIG, () =>
       planAndInsertChunks(services, params, owner),
     )
-    if (plan.kind === "not-owner") return result("superseded")
+    if (plan.kind === "not-owner") return emptyResult(documentId, "superseded")
     if (plan.kind === "failed") {
       failure = plan.error
     } else {
@@ -450,12 +469,12 @@ export const runSteppedIngest = async (
         const owned = await step.do(`embed-${i}`, INGEST_STEP_CONFIG, () =>
           embedBatch(services, documentId, owner, batch),
         )
-        if (!owned) return result("superseded")
+        if (!owned) return emptyResult(documentId, "superseded")
       }
       const done = await step.do("finalize", INGEST_STEP_CONFIG, () =>
         finalizeParts(services, documentId, owner, plan.parts),
       )
-      if (!done) return result("superseded")
+      if (!done) return emptyResult(documentId, "superseded")
       planned = plan
     }
   } catch (err) {
@@ -466,12 +485,12 @@ export const runSteppedIngest = async (
     await step.do("mark-failed", INGEST_STEP_CONFIG, () =>
       markFailed(services, documentId, owner, failure),
     )
-    return result("failed")
+    return emptyResult(documentId, "failed")
   }
 
-  const partDocumentIds = planned.parts.map((p) => p.documentId).filter((id) => id !== documentId)
+  const indexed = indexedResult(documentId, planned)
   if (extract !== undefined && params.skipEntityExtraction !== true) {
-    for (const docId of [documentId, ...partDocumentIds]) {
+    for (const docId of [documentId, ...indexed.partDocumentIds]) {
       await step.do(`extract-${docId}`, INGEST_STEP_CONFIG, async () => {
         await extract(docId).catch((err: unknown) => {
           console.error("entity-extraction failed for", docId, err)
@@ -480,7 +499,7 @@ export const runSteppedIngest = async (
       })
     }
   }
-  return { documentId, chunkCount: planned.chunkCount, status: "indexed", partDocumentIds }
+  return indexed
 }
 
 /**
@@ -488,12 +507,14 @@ export const runSteppedIngest = async (
  * reuses the original `documentId`; each additional part reuses a live child found by its slug
  * `${baseSlug}-pN` (a retried chunk step), else is materialized as a child row
  * (`parent_document_id` + `part_index` + `part_count`) inheriting the parent's scope/team/path.
- * A single-part doc returns just the original — no child rows, behaviour unchanged.
+ * A single-part doc returns just the original — no child rows, behaviour unchanged. `parent` is the
+ * root row the chunk step already read.
  */
 const resolvePartOwners = async (
   services: ScopedServices,
   params: BatchIngestParams,
   documentId: string,
+  parent: Awaited<ReturnType<ScopedServices["db"]["getDocumentById"]>>,
   parts: ChunkPart[],
   family: IngestFamily,
 ): Promise<{ documentId: string; part: ChunkPart }[]> => {
@@ -501,7 +522,6 @@ const resolvePartOwners = async (
     const only = parts[0]
     return only ? [{ documentId, part: only }] : []
   }
-  const parent = await services.db.getDocumentById(documentId)
   const baseSlug = parent?.slug ?? documentId
   const baseFingerprint = parent?.fingerprint ?? documentId
   // Children inherit the parent's tags so the search tag-filter (which matches on documents.tags)

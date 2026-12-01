@@ -986,12 +986,21 @@ export const createOAuthWorker = (options: OAuthWorkerOptions = {}): AnyOAuthPro
   })
 }
 
-/** The deployed Worker: OAuth-wrapped Hono app + cron/queue handlers. */
-const oauthWorker = createOAuthWorker()
+/**
+ * The deployed Worker: OAuth-wrapped Hono app + cron/queue handlers. The OAuth worker is built on
+ * the first request, so an importer of `./lib` (the merged Worker builds its own) pays nothing.
+ */
+let oauthWorker: AnyOAuthProvider | undefined
 
 export default {
-  fetch: (req: Request, env: WorkerBindings, ctx: ExecutionContext): Response | Promise<Response> =>
-    oauthWorker.fetch(req, env, ctx),
+  fetch: (
+    req: Request,
+    env: WorkerBindings,
+    ctx: ExecutionContext,
+  ): Response | Promise<Response> => {
+    oauthWorker ??= createOAuthWorker()
+    return oauthWorker.fetch(req, env, ctx)
+  },
   scheduled,
   queue,
 }

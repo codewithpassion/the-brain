@@ -5,28 +5,12 @@
 // Usage: CF_TOKEN=… bun d1-backup.ts <accountId> <databaseId> <out.sqlite>
 // scripts/v2/run.ts imports backupD1 and hands it a policed REST client instead of the token.
 import { Database } from "bun:sqlite"
+import { cfFetch } from "./cf-client"
 
 /** The one REST call this backup makes: POST <path> with a JSON body. */
 export interface D1QueryClient {
   post(path: string, body: string): Promise<{ readonly ok: boolean; readonly status: number; readonly body: unknown }>
 }
-
-/** Plain fetch client with a bearer token (the CLI's original behaviour). */
-export const fetchClient = (token: string): D1QueryClient => ({
-  async post(path, body) {
-    const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body,
-    })
-    const text = await res.text()
-    let parsed: unknown = text
-    try {
-      parsed = JSON.parse(text)
-    } catch {}
-    return { ok: res.ok, status: res.status, body: parsed }
-  },
-})
 
 type Row = Record<string, unknown>
 
@@ -175,6 +159,6 @@ if (import.meta.main) {
   const [accountId, databaseId, outFile] = Bun.argv.slice(2)
   const token = process.env.CF_TOKEN
   if (!(accountId && databaseId && outFile && token)) throw new Error("usage: CF_TOKEN=… bun d1-backup.ts <account> <db> <out>")
-  if (!(await backupD1(fetchClient(token), accountId, databaseId, outFile))) process.exit(1)
+  if (!(await backupD1(cfFetch(token), accountId, databaseId, outFile))) process.exit(1)
 }
 

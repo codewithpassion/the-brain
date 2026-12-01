@@ -5,7 +5,8 @@
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { ACCOUNT_ID } from "./resources"
+import { field } from "./json"
+import { ACCT } from "./resources"
 import type { OpOutcome, R2UploadRun, RestResult } from "./types"
 
 export interface ManifestObject {
@@ -30,27 +31,24 @@ export interface Manifest {
 export const r2Dir = (dir: string): string =>
   existsSync(join(dir, "manifest.json")) ? dir : join(dir, "r2")
 
-const get = (o: unknown, k: string): unknown =>
-  typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined
-
 export const readManifest = (r2: string): Manifest => {
   const raw: unknown = JSON.parse(readFileSync(join(r2, "manifest.json"), "utf8"))
-  const bucket = get(raw, "bucket")
-  const failures = get(raw, "failures")
-  const objects = get(raw, "objects")
+  const bucket = field(raw, "bucket")
+  const failures = field(raw, "failures")
+  const objects = field(raw, "objects")
   if (!(typeof bucket === "string" && Array.isArray(failures) && Array.isArray(objects)))
     throw new Error(`${r2}/manifest.json is not an r2-backup manifest`)
   return {
     bucket,
     failures,
     objects: objects.map((o: unknown, i): ManifestObject => {
-      const key = get(o, "key")
-      const size = get(o, "size")
-      const etag = get(o, "etag")
+      const key = field(o, "key")
+      const size = field(o, "size")
+      const etag = field(o, "etag")
       if (!(typeof key === "string" && key && typeof size === "number" && typeof etag === "string"))
         throw new Error(`manifest object ${i} lacks key, size or etag`)
-      const ct = get(get(o, "http_metadata"), "contentType")
-      const custom = get(o, "custom_metadata")
+      const ct = field(field(o, "http_metadata"), "contentType")
+      const custom = field(o, "custom_metadata")
       return {
         key,
         size,
@@ -65,7 +63,7 @@ export const readManifest = (r2: string): Manifest => {
 
 /** REST path of one object; each key segment encoded on its own. */
 export const objectPath = (bucket: string, key: string): string =>
-  `/accounts/${ACCOUNT_ID}/r2/buckets/${bucket}/objects/${key.split("/").map(encodeURIComponent).join("/")}`
+  `${ACCT}/r2/buckets/${bucket}/objects/${key.split("/").map(encodeURIComponent).join("/")}`
 
 export type Sleep = (ms: number) => Promise<void>
 
