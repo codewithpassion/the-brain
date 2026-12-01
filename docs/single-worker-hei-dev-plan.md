@@ -12,6 +12,7 @@ Final plan, 2026-12-01. Chair: Claude Opus 5.5.
 6. Two final cross-checks, both "approve with changes" (`council/crosscheck-gpt-6.2-sol.md`, `council/crosscheck-gemini-4-neon.md`).
 7. This final plan. It resolves all 23 cross-check objections: 14 accepted as written, 9 accepted with changes, 0 rejected outright. Sub-clauses I did not adopt are listed with evidence in `docs/reviews/single-worker-plan/council/crosscheck-resolutions.md`.
 8. Owner decisions applied (2026-12-01): same account with the existing wrangler login and no scoped tokens, never `wrangler logout`, Worker `brain-v2`, Clerk dev instance kept, no copy quiesce, default AI limits, Meet ingest disabled in the new Worker, old deployment untouched.
+9. Owner change during implementation (2026-12-01): MCP is served at `/mcp` and `/mcp/<tenant>` at the root, not under `/api`. Everything else stays under `/api`. The router sends `/mcp` and `/mcp/*` to the API Worker unchanged, so the MCP handler sees no prefix strip. The spike R2 bucket is `brain-v2-spike-bodies`, matching the "same layout" rule.
 
 How evidence was gathered: I read the code, `node_modules` (wrangler 4.105.0 at `apps/dashboard/node_modules/wrangler/wrangler-dist/cli.js`, `@cloudflare/workers-types` 4.20260625.1), the Cloudflare docs, and the 2026-12-01 backup (`~/backups/the-brain/2026-12-01/d1-the-brain.sqlite`, opened with `immutable=1`; its WAL file is 0 bytes). Nothing was written to Cloudflare. "Checked" in the evidence column means I opened that file and line. "Per X" means the claim comes from document X and I did not re-verify it.
 
@@ -69,7 +70,7 @@ How evidence was gathered: I read the code, `node_modules` (wrangler 4.105.0 at 
 
 ### Goal
 
-Run the Brain as one new Worker, `brain-v2`, on `brain.hei.dev`. The dashboard is at `/`, the API under `/api`, MCP at `/api/mcp` (stateless) and `/api/mcp/<tenant>` (Durable Object). The Worker has its own D1, R2, KV, Vectorize, queues, Workflows and AI Gateway, filled with a copy of current data. The CLI, the Obsidian plugin and Remotely Save move to the new URL. Old clients may break. The old deployment and its data stay untouched.
+Run the Brain as one new Worker, `brain-v2`, on `brain.hei.dev`. The dashboard is at `/`, the API under `/api`, MCP at `/mcp` (stateless) and `/mcp/<tenant>` (Durable Object). The Worker has its own D1, R2, KV, Vectorize, queues, Workflows and AI Gateway, filled with a copy of current data. The CLI, the Obsidian plugin and Remotely Save move to the new URL. Old clients may break. The old deployment and its data stay untouched.
 
 ### Hard constraint: protected resources
 
@@ -142,7 +143,7 @@ Test rules for `apps/api/wrangler.test.jsonc`: no `account_id`, no `services`, n
 | `vectors-copy <dir>` | `vectors-copy.ts`: reads old indexes with `get_by_ids`, upserts to the env's indexes. |
 | `audit-cursors <dir>` | `audit-cursors.ts`: REST object `PUT` for backfill archives, REST KV writes for the cursors. |
 | `check <name> <dir>` | One of `precopy-assert`, `postload-d1`, `postload-r2`, `postload-vectors`. |
-| `delete-spike` | `wrangler delete` for Worker `brain-v2-spike` with `--force`; `wrangler workflows delete` for the five spike Workflows; `wrangler queues delete` for the eight spike queues; `wrangler d1 delete brain-v2-spike -y`; empty bucket `brain-v2-spike` through REST, then `wrangler r2 bucket delete brain-v2-spike`; `wrangler kv namespace delete --namespace-id <spike-kv-id> -y`; `wrangler vectorize delete <idx> -y` for both. Refuses any name that is not in the `SPIKE` set. |
+| `delete-spike` | `wrangler delete` for Worker `brain-v2-spike` with `--force`; `wrangler workflows delete` for the five spike Workflows; `wrangler queues delete` for the eight spike queues; `wrangler d1 delete brain-v2-spike -y`; empty bucket `brain-v2-spike-bodies` through REST, then `wrangler r2 bucket delete brain-v2-spike-bodies`; `wrangler kv namespace delete --namespace-id <spike-kv-id> -y`; `wrangler vectorize delete <idx> -y` for both. Refuses any name that is not in the `SPIKE` set. |
 
 Unit tests (`scripts/v2/run.test.ts`, `guard.test.ts`): every `LEGACY` value is refused in argv and in a config; `brain-v2-batch-ingest` passes under prod; every `SPIKE` name is refused under `--env prod` and every `NEW` name under `--env spike`, in argv and in a config (for example `brain-v2-spike-chunks` under prod and `brain-v2-chunks` under spike); `delete-spike` refuses a `NEW` name; a legacy read op refuses a non-GET request, a non-`SELECT` statement and any Vectorize call other than `get_by_ids`; wrong account fails; a spike artifact under `--env prod` fails and the reverse; an arbitrary `routes` entry fails; a Workflow or DO binding with `script_name` fails; a `services` entry fails; an extra or misspelled queue fails; `workers_dev: true` under prod fails; unknown op fails; missing `--env` fails; `deploy` and `secret` never run without the guard.
 
@@ -188,11 +189,11 @@ One commit:
   - At module scope: `const apiWorker = createOAuthWorker({ basePath: "/api", meet: false })`.
   - `fetch(request, env, ctx)`:
     1. `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/*` go to `apiWorker.fetch(request, env, ctx)` unchanged.
-    2. `/api` and `/api/*` go to `apiWorker.fetch(request, env, ctx)`.
+    2. `/api`, `/api/*`, `/mcp` and `/mcp/*` go to `apiWorker.fetch(request, env, ctx)`.
     3. Everything else runs `startHandler.fetch(request)` inside `apiFetchStorage.run(apiFetch, ...)`, where `apiFetch(path, init)` keeps path and query and calls `apiWorker.fetch(new Request(`${origin}/api${path}`, init), env, ctx)`.
   - `export default { fetch, scheduled, queue }` and named re-exports of `BrainMCP` and the five Workflow classes from `@brain/api/lib`.
 - Replace the four `env.BRAIN_API.fetch` sites with `getApiFetch()`: `src/server/brain.ts:56,96` (tRPC link URL becomes `/trpc`), `src/server/fns.ts:455,731`, `src/routes/wiki-media.$id.tsx:29`. Keep the Clerk JWT bearer and `x-brain-tenant` headers. Delete `apiUrl()` and every `BRAIN_API_URL` read.
-- `src/components/TenantIndicator.tsx:10`: `${window.location.origin}/api/mcp/${tenant}`.
+- `src/components/TenantIndicator.tsx:10`: `${window.location.origin}/mcp/${tenant}`.
 - `clerkMiddleware` stays in `src/start.ts`, so it never sees `/api/*` or `/.well-known/*`.
 
 #### 2.3 Local gates
@@ -228,9 +229,9 @@ Nothing signs in to the spike before S6 finishes, because a sign-in writes `orgs
 - S6a, atomicity probe. Write `probe.sql` with `CREATE TABLE s6_probe(a); INSERT INTO s6_probe VALUES (1); INSERT INTO s6_no_such_table VALUES (1);` and run it with `d1-run`. If `SELECT count(*) FROM s6_probe` fails or returns 0, nothing persisted and the retry rule is "rerun the file". If it returns 1, the generator also writes `$D/recovery/<file>.undo.sql` per forward file (`DELETE FROM <t> WHERE rowid BETWEEN <first> AND <last>`, which fires the delete triggers), and the rule is "run the undo file, then rerun". Then `d1-run` a file with `DROP TABLE IF EXISTS s6_probe;`.
 - S6, D1 rehearsal. Generate from `~/backups/the-brain/2026-12-01/d1-the-brain.sqlite` into `~/backups/the-brain/spike-sql` (6.2), load with `d1-load-manifest`, take a fresh read-back with `readback ~/backups/the-brain/spike-readback-<timestamp>.sqlite`, then run `check postload-d1` (the D1 part of 6.4 only: rows, hashes, sequence, FTS, intra-D1 orphans). Pass: no "Statement too long"; checks pass; entity rowid 2323 byte-equal; load time recorded. Fallback for oversized rows: `d1-param-insert` through REST `/query` with bound `params`.
 - S2, request context (remote half). Pass: the local checks on workers.dev, plus a dashboard `think` call whose token-spend row appears in D1 after the response (`waitUntil`).
-- S5, runtime. Pass: one Workflow instance completes; a message on `brain-v2-spike-backfill` reaches `handleBackfillQueue`; the full MCP OAuth flow from Claude Code completes with consent and org picker; an MCP session on `/api/mcp/<tenant>` initializes, calls a tool, reconnects and calls again; an 8 MB DAV `PUT` and an 8 MB signed-upload `PUT` arrive byte-identical. Fallbacks: prefix the four MCP sites; buffer the body in `stripBase` only for DAV and upload paths.
+- S5, runtime. Pass: one Workflow instance completes; a message on `brain-v2-spike-backfill` reaches `handleBackfillQueue`; the full MCP OAuth flow from Claude Code completes with consent and org picker; an MCP session on `/mcp/<tenant>` initializes, calls a tool, reconnects and calls again; an 8 MB DAV `PUT` and an 8 MB signed-upload `PUT` arrive byte-identical. Fallbacks: prefix the four MCP sites; buffer the body in `stripBase` only for DAV and upload paths.
 - S7, Vectorize. Pass: `get_by_ids` with the 0.1 bearer on `brain-chunks` returns `values` and `metadata` (record whether `namespace` comes back and the largest accepted batch). An NDJSON upsert with `namespace` into `brain-v2-spike-chunks`, then a namespaced query with a `visibility` filter, returns the vector. Fallback if `values` are missing: stop; owner decides on re-embedding.
-- S8, R2. Pass: a REST object `PUT` to bucket `brain-v2-spike` with `Content-Type: image/png` shows that type when the object is read back. No request goes to any legacy bucket.
+- S8, R2. Pass: a REST object `PUT` to bucket `brain-v2-spike-bodies` with `Content-Type: image/png` shows that type when the object is read back. No request goes to any legacy bucket.
 - S9: withdrawn by owner decision (there is no read-only token to test).
 
 The spike stays up for gate S12 in Step 4.
@@ -288,7 +289,7 @@ Tests:
 
 #### 4.4 Routing and URL tests
 
-- `apps/api/test/api-prefix.test.ts` builds `createOAuthWorker({ basePath: "/api", meet: false })` and covers both discovery documents, `/api/register`, consent HTML with the relative fetches, `/api/authorize/` returning 404, `/api/authorize/orgs`, `/api/callback`, stateless `/api/mcp`, `/api/mcp/<tenant>`, an invalid slug, `/api/mcpx` not 200, `/api/device_authorization`, `/api/token`, `/api/trpc`, PROPFIND hrefs under `/api/dav/`, DAV PUT, GET and DELETE, OPTIONS with `Authorization, Depth, Destination`, `/api/uploads/<token>`, `/api/ingest/meet` not routed (404 with a valid bearer), `/api/health`, and `queue()` throwing on `other-queue`.
+- `apps/api/test/api-prefix.test.ts` builds `createOAuthWorker({ basePath: "/api", meet: false })` with MCP at `/mcp` and covers both discovery documents, `/api/register`, consent HTML with the relative fetches, `/api/authorize/` returning 404, `/api/authorize/orgs`, `/api/callback`, stateless `/mcp`, `/mcp/<tenant>`, an invalid slug, `/api/mcp` 404, `/mcpx` and `/api/mcpx` not 200, `/api/device_authorization`, `/api/token`, `/api/trpc`, PROPFIND hrefs under `/api/dav/`, DAV PUT, GET and DELETE, OPTIONS with `Authorization, Depth, Destination`, `/api/uploads/<token>`, `/api/ingest/meet` not routed (404 with a valid bearer), `/api/health`, and `queue()` throwing on `other-queue`.
 - `apps/brain/test/router.test.ts`: each prefix reaches the right handler; `/`, `/documents`, `/sessions/x`, `/wiki/x`, `/graph` and `/cli/activate` reach Start.
 - CLI tests: a legacy URL from flag, `$BRAIN_API` and profile is refused; `whoami` and `logout` work on a legacy profile; `auth login --api https://brain.hei.dev/api` succeeds over a legacy profile.
 - `scripts/legacy-urls.test.ts` fails if `dominik-fretz.workers.dev` appears in `apps/*/src`, `apps/*/public` or `packages/*/src` (tests and docs excluded). The bare `.workers.dev` suffix used by the refusal is allowed.
@@ -436,9 +437,9 @@ Per tenant, `audit-cursors` collects the ids in `$D/r2/objects/<tenant>/audit/**
 
 ### Step 7: verify on brain.hei.dev
 
-- Discovery: `/.well-known/oauth-authorization-server` has issuer `https://brain.hei.dev` and endpoints under `/api/`; `/.well-known/oauth-protected-resource/api/mcp` has resource `https://brain.hei.dev/api/mcp`; unauthenticated `POST /api/mcp` returns 401 with that `resource_metadata`; `/api/mcpx` is not 200.
-- Dashboard: sign in; org switcher; documents list and detail; upload a document; wiki pages and a `/wiki-media/...` image as `image/png` or `image/jpeg`; save a wiki edit (new revision id above 2020); search and think with citations; graph, facts, memory, sessions, dreams, stats; "Copy MCP URL" shows `https://brain.hei.dev/api/mcp/<tenant>`.
-- MCP: add `https://brain.hei.dev/api/mcp` in claude.ai (full OAuth, org picker) and Claude Code. Run `search`, `think`, `wiki_get_page`, `memory_set` then `memory_get`, and `create_vault_credential` (must show `https://brain.hei.dev/api/dav`). Connect to `/api/mcp/<tenant>`, call a tool, reconnect, call again.
+- Discovery: `/.well-known/oauth-authorization-server` has issuer `https://brain.hei.dev` and endpoints under `/api/`; `/.well-known/oauth-protected-resource/mcp` has resource `https://brain.hei.dev/mcp`; unauthenticated `POST /mcp` returns 401 with that `resource_metadata`; `/mcpx` and `/api/mcpx` are not 200, and `/api/mcp` is 404.
+- Dashboard: sign in; org switcher; documents list and detail; upload a document; wiki pages and a `/wiki-media/...` image as `image/png` or `image/jpeg`; save a wiki edit (new revision id above 2020); search and think with citations; graph, facts, memory, sessions, dreams, stats; "Copy MCP URL" shows `https://brain.hei.dev/mcp/<tenant>`.
+- MCP: add `https://brain.hei.dev/mcp` in claude.ai (full OAuth, org picker) and Claude Code. Run `search`, `think`, `wiki_get_page`, `memory_set` then `memory_get`, and `create_vault_credential` (must show `https://brain.hei.dev/api/dav`). Connect to `/mcp/<tenant>`, call a tool, reconnect, call again.
 - CLI: `brain auth login --api https://brain.hei.dev/api` (device flow via `/cli/activate`), `brain search`, `brain context --snapshot`, one hook capture. A profile on the old URL fails with the hint, and `brain auth status` still prints it.
 - Upload: `request_upload` returns a URL under `https://brain.hei.dev/api/uploads/`; `curl` it; `complete_ingest`.
 - Ingest concurrency: five long synthetic transcripts through `request_upload` and `complete_ingest` at the same time. Record their document ids and instance ids. Pass: all five `indexed`, their five instances `complete`.
@@ -453,7 +454,7 @@ Repoint in this order and tick each off:
 
 1. CLI: every profile in `~/.config/brain/config.json` and any `BRAIN_API` export. `brain auth status` shows `https://brain.hei.dev/api`.
 2. Claude Code hooks call `~/.local/bin/brain` with that profile.
-3. MCP: claude.ai connectors and Claude Code entries point at `https://brain.hei.dev/api/mcp`; remove the old ones.
+3. MCP: claude.ai connectors and Claude Code entries point at `https://brain.hei.dev/mcp`; remove the old ones.
 4. Obsidian plugin `data.json`, and Remotely Save at `https://brain.hei.dev/api/dav`. The copied vault credentials work.
 
 Notion stays off; connecting it later needs a registration with `https://brain.hei.dev/api/notion/callback` and the four `NOTION_*` secrets. The old deployment is left as it is; this plan does not decommission it.
