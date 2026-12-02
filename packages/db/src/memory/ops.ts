@@ -78,6 +78,8 @@ export const MEMORY_SET_OP = defineOp({
     pageId: z.string(),
     version: z.number(),
     changed: z.boolean(),
+    /** Dashboard deep link — present when DASHBOARD_URL is configured. */
+    url: z.string().optional(),
   }),
 })
 

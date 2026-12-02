@@ -156,6 +156,35 @@ describe("decorateWithUrls — pass-through cases", () => {
     expect("url" in (out.page.headings[0] ?? {})).toBe(false)
   })
 
+  test("document writes (ingest/complete_ingest/add_thought/update/reprocess) → document url", () => {
+    for (const name of [
+      "ingest_document",
+      "complete_ingest",
+      "add_thought",
+      "update_document",
+      "reprocess_document",
+    ]) {
+      const out = decorateWithUrls(name, { documentId: "d9", slug: "s" }, links) as {
+        url?: string
+      }
+      expect(out.url).toBe(`${B}/documents/d9`)
+    }
+  })
+
+  test("ingest_document with a null documentId (duplicate) → no url", () => {
+    const out = decorateWithUrls("ingest_document", { documentId: null, slug: "s" }, links)
+    expect("url" in (out as object)).toBe(false)
+  })
+
+  test("wiki_save_page → wiki url; memory_set → memory url", () => {
+    const wiki = decorateWithUrls("wiki_save_page", { slug: "guides/x" }, links) as {
+      url?: string
+    }
+    expect(wiki.url).toBe(`${B}/wiki/guides/x`)
+    const mem = decorateWithUrls("memory_set", { slug: "agent/p" }, links) as { url?: string }
+    expect(mem.url).toBe(`${B}/memory/agent/p`)
+  })
+
   test("unknown / non-retrieval op → output returned unchanged", () => {
     const input = { forgotten: true }
     expect(decorateWithUrls("forget_fact", input, links)).toEqual(input)

@@ -1695,6 +1695,24 @@ export const decorateWithUrls = (name: string, out: unknown, links: BrainDeepLin
       const o = out as { sessions: { id: string }[] }
       return { ...o, sessions: o.sessions.map((s) => withUrl(s, links.session(s.id))) }
     }
+    // Writes that create or change a retrievable thing return its link too, so the caller can
+    // hand a human the dashboard page right away. A duplicate ingest has no documentId: no url.
+    case "ingest_document":
+    case "complete_ingest":
+    case "add_thought":
+    case "update_document":
+    case "reprocess_document": {
+      const o = out as { documentId: string | null }
+      return o.documentId === null ? o : withUrl(o, links.document(o.documentId))
+    }
+    case "wiki_save_page": {
+      const o = out as { slug: string }
+      return withUrl(o, links.wikiPage(o.slug))
+    }
+    case "memory_set": {
+      const o = out as { slug: string }
+      return withUrl(o, links.memory(o.slug))
+    }
     default:
       return out
   }

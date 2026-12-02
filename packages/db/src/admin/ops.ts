@@ -1465,6 +1465,8 @@ export const INGEST_DOCUMENT_OP = defineOp({
     slug: z.string(),
     status: z.enum(["accepted", "indexed", "duplicate"]),
     chunkCount: z.number().int(),
+    /** Dashboard deep link — present when DASHBOARD_URL is configured. */
+    url: z.string().optional(),
   }),
 })
 
@@ -1556,6 +1558,8 @@ export const ADD_THOUGHT_OP = defineOp({
     slug: z.string(),
     status: z.enum(["accepted", "indexed", "duplicate"]),
     chunkCount: z.number().int(),
+    /** Dashboard deep link — present when DASHBOARD_URL is configured. */
+    url: z.string().optional(),
   }),
 })
 
@@ -1646,6 +1650,8 @@ export const REPROCESS_DOCUMENT_OP = defineOp({
   output: z.object({
     documentId: z.string(),
     status: z.string(),
+    /** Dashboard deep link — present when DASHBOARD_URL is configured. */
+    url: z.string().optional(),
   }),
 })
 
@@ -1671,6 +1677,8 @@ export const UPDATE_DOCUMENT_OP = defineOp({
   output: z.object({
     documentId: z.string(),
     status: z.string(),
+    /** Dashboard deep link — present when DASHBOARD_URL is configured. */
+    url: z.string().optional(),
   }),
 })
 
