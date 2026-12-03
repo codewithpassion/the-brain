@@ -216,19 +216,11 @@ export function WikiSidebar({ pages }: { pages: WikiListEntry[] }) {
     }
   }, [pages])
 
-  // Depth-0 namespaces are open by default (as the old native <details open={depth<1}> did).
-  const defaultOpen = useMemo(() => {
-    const s = new Set<string>()
-    for (const section of SECTIONS) {
-      for (const n of trees[section]) if (n.children.length > 0) s.add(key(section, n.path))
-    }
-    return s
-  }, [trees])
-
   const activeSlug = useParams({ strict: false })._splat ?? ""
 
+  // Every namespace starts collapsed; only the active page's ancestors are opened.
   const [expanded, setExpanded] = useState<Set<string>>(() => {
-    const s = new Set(defaultOpen)
+    const s = new Set<string>()
     // Ancestor keys for every section — inert for sections that don't hold the node.
     for (const path of ancestorsOf(activeSlug)) for (const sec of SECTIONS) s.add(key(sec, path))
     return s

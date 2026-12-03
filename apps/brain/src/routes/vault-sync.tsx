@@ -66,8 +66,8 @@ function VaultSyncPage() {
         <h1 className="font-semibold text-2xl tracking-tight">Vault Sync (Obsidian)</h1>
         <p className="text-muted text-sm">
           Sync your Obsidian vault into the Brain via WebDAV — without exposing the underlying
-          storage bucket. Each credential is a dedicated username and password scoped to this workspace.
-          Admin only. Revoked credentials stop working immediately.
+          storage bucket. Each credential is a dedicated username and password scoped to this
+          workspace. Admin only. Revoked credentials stop working immediately.
         </p>
       </header>
 

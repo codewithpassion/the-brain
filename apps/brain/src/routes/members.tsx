@@ -65,7 +65,9 @@ function MembersPage() {
     <div className="flex flex-col gap-6">
       <header>
         <h1 className="font-semibold text-2xl tracking-tight">Members</h1>
-        <p className="text-muted text-sm">Manage who has access to this workspace. Owner/admin only.</p>
+        <p className="text-muted text-sm">
+          Manage who has access to this workspace. Owner/admin only.
+        </p>
       </header>
 
       {error && (
