@@ -68,7 +68,11 @@ export const runReembedSweep = async (
     if (principal === null) continue // unknown org (race with delete) — fail-closed, skip.
     const services = createBackfillServices(env, principal)
     const candidates = await services.reembed.findCandidates(options.limit ?? 50)
-    if (candidates.length === 0) continue
+    if (candidates.length === 0) {
+      // Nothing stale is left, so every queued message has been processed: close open runs.
+      await services.runs.closeOpenRuns("reembed")
+      continue
+    }
 
     const runId = `reembed-${tenantId}-${window}`
     const existing = await services.runs.get(runId)

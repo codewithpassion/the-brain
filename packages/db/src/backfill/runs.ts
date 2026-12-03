@@ -14,7 +14,7 @@
  * (invariant 11), via the same `commitBatch` seam the stores share.
  */
 import type { Principal } from "@brain/shared"
-import { and, eq } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 import type { BatchItem } from "drizzle-orm/batch"
 import { backfillRuns } from "../schema"
 import type { BrainDrizzle } from "../scoped/db"
@@ -214,6 +214,24 @@ export class BackfillRunStore {
       .update(backfillRuns)
       .set({ stats: JSON.stringify(merged), updatedAt: new Date().toISOString() })
       .where(and(eq(backfillRuns.id, runId), eq(backfillRuns.tenantId, this.p.tenantId)))
+    await this.commitBatch([update])
+  }
+
+  /**
+   * Mark every still-open (`queued`/`running`) run of `kind` in this tenant as `success`. The
+   * re-embed sweep calls this once a tenant has no stale chunks left, so its monthly runs close.
+   */
+  async closeOpenRuns(kind: string): Promise<void> {
+    const update = this.db
+      .update(backfillRuns)
+      .set({ status: "success", updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          eq(backfillRuns.tenantId, this.p.tenantId),
+          eq(backfillRuns.kind, kind),
+          inArray(backfillRuns.status, ["queued", "running"]),
+        ),
+      )
     await this.commitBatch([update])
   }
 

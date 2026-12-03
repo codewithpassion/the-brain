@@ -224,6 +224,18 @@ describe("backfill spine canary (real local D1 + R2 in workerd)", () => {
     // RE-DELIVERY: the chunk is no longer stale → getCandidate null → no second upsert (idempotent).
     await runReembedMessage(aiEnv, message)
     expect(upserts).toHaveLength(1)
+
+    // The run stays open while work is outstanding; the next sweep finds nothing stale and closes it.
+    const runStatus = async () =>
+      (
+        await env_.DB.prepare("SELECT status FROM backfill_runs WHERE id = ?")
+          .bind(message.runId)
+          .first<{ status: string }>()
+      )?.status
+    expect(await runStatus()).toBe("queued")
+    const idle = await runReembedSweep(aiEnv, { tenantIds: ["reOrg"], enqueue: async () => {} })
+    expect(idle.enqueued).toBe(0)
+    expect(await runStatus()).toBe("success")
   })
 })
 
