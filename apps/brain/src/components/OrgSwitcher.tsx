@@ -8,9 +8,12 @@
  *
  * Creating: shows an inline name+slug form (no browser prompt/alert/confirm), calls `create_org`,
  * then switches to the new org's slug on success.
+ *
+ * Renaming: owners/admins of the active org get an inline name form that calls `rename_org`.
+ * Only the display name changes; the slug (and so the cookie and MCP URL) stays the same.
  */
 import { useEffect, useRef, useState } from "react"
-import { createOrg, getSessionInfo, listOrgs } from "../server/fns"
+import { createOrg, getSessionInfo, listOrgs, renameOrg } from "../server/fns"
 import type { OrgRow } from "../server/types"
 
 /** Set the active-tenant cookie and reload to refresh all tenant-scoped data. */
@@ -25,6 +28,8 @@ export function OrgSwitcher() {
   const [activeTenant, setActiveTenant] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState("")
   const [newName, setNewName] = useState("")
   const [newSlug, setNewSlug] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -64,6 +69,40 @@ export function OrgSwitcher() {
     activeTenant !== null && (org.slug === activeTenant || org.id === activeTenant)
 
   const activeOrg = orgs.find(isActive)
+  const canRename =
+    activeOrg !== undefined && (activeOrg.role === "owner" || activeOrg.role === "admin")
+
+  function closeForms() {
+    setCreating(false)
+    setRenaming(false)
+    setNewName("")
+    setNewSlug("")
+    setRenameValue("")
+    setError(null)
+  }
+
+  async function handleRename() {
+    const name = renameValue.trim()
+    if (!(name && activeOrg) || loading) return
+    setLoading(true)
+    setError(null)
+    try {
+      const result = await renameOrg({ data: { name } })
+      if (!result.ok) {
+        setError(result.error)
+        return
+      }
+      setOrgs((prev) =>
+        prev.map((org) => (org.id === result.data.id ? { ...org, name: result.data.name } : org)),
+      )
+      closeForms()
+      setOpen(false)
+    } catch {
+      setError("Failed to rename workspace")
+    } finally {
+      setLoading(false)
+    }
+  }
 
   async function handleCreate() {
     if (!newName.trim()) return
@@ -82,7 +121,7 @@ export function OrgSwitcher() {
       // Switch to the new org and reload.
       switchToOrg(result.data.slug)
     } catch {
-      setError("Failed to create org")
+      setError("Failed to create workspace")
       setLoading(false)
     }
   }
@@ -93,11 +132,10 @@ export function OrgSwitcher() {
         type="button"
         onClick={() => {
           setOpen((o) => !o)
-          setCreating(false)
-          setError(null)
+          closeForms()
         }}
         className="flex items-center gap-1.5 rounded-ui border border-border bg-surface px-2.5 py-1 text-sm text-muted hover:bg-raised"
-        title="Switch org"
+        title="Switch workspace"
       >
         <span className="max-w-[120px] truncate font-mono text-xs">
           {activeOrg?.name ?? activeTenant ?? "…"}
@@ -116,7 +154,42 @@ export function OrgSwitcher() {
 
       {open && (
         <div className="absolute left-0 bottom-full z-50 mb-1 min-w-[180px] rounded-ui border border-border bg-surface py-1 shadow-pop">
-          {!creating ? (
+          {renaming ? (
+            <div className="px-3 py-2">
+              <p className="mb-2 text-xs font-medium text-muted">Rename workspace</p>
+              <input
+                type="text"
+                placeholder="Name"
+                value={renameValue}
+                maxLength={128}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleRename()
+                }}
+                className="mb-2 w-full rounded border border-border px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-accent/60"
+                // biome-ignore lint/a11y/noAutofocus: intentional UX for modal input
+                autoFocus
+              />
+              {error && <p className="mb-1.5 text-danger text-xs">{error}</p>}
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleRename}
+                  disabled={loading || !renameValue.trim()}
+                  className="rounded bg-accent px-2.5 py-1 text-accent-ink text-xs hover:opacity-90 disabled:opacity-50"
+                >
+                  {loading ? "Saving…" : "Save"}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForms}
+                  className="rounded border border-border px-2.5 py-1 text-muted text-xs hover:bg-raised"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : !creating ? (
             <>
               {orgs.map((org) => (
                 <button
@@ -146,6 +219,28 @@ export function OrgSwitcher() {
                 </button>
               ))}
               <hr className="my-1 border-border" />
+              {canRename && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameValue(activeOrg.name)
+                    setRenaming(true)
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-muted hover:bg-raised"
+                >
+                  <svg
+                    className="h-3 w-3"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 2l2 2-5.5 5.5H2.5V7.5z" />
+                  </svg>
+                  Rename current workspace
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCreating(true)}
@@ -161,12 +256,12 @@ export function OrgSwitcher() {
                 >
                   <path d="M6 2v8M2 6h8" />
                 </svg>
-                New org
+                New workspace
               </button>
             </>
           ) : (
             <div className="px-3 py-2">
-              <p className="mb-2 text-xs font-medium text-muted">New org</p>
+              <p className="mb-2 text-xs font-medium text-muted">New workspace</p>
               <input
                 type="text"
                 placeholder="Name"
@@ -195,12 +290,7 @@ export function OrgSwitcher() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCreating(false)
-                    setNewName("")
-                    setNewSlug("")
-                    setError(null)
-                  }}
+                  onClick={closeForms}
                   className="rounded border border-border px-2.5 py-1 text-muted text-xs hover:bg-raised"
                 >
                   Cancel

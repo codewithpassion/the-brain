@@ -754,6 +754,52 @@ export const createOrgOp: AdminBoundOp<CreateOrgInput, { id: string; slug: strin
   handler: (ctx, input) => createOrgCore(drizzle(ctx.env.DB), ctx.principal, input),
 }
 
+// ── RENAME_ORG_OP ─────────────────────────────────────────────────────────────
+
+/**
+ * `rename_org` — change the display name of the ACTIVE org (owner/admin only). The org is always
+ * `principal.tenantId`, never taken from input. The slug is left alone: it lives in the tenant
+ * cookie, `/mcp/<slug>` URLs and OAuth tenant scopes, so changing it would break connected clients.
+ */
+export const RENAME_ORG_OP = defineOp({
+  name: "rename_org",
+  description: "Rename the active organization (display name only; the slug does not change).",
+  capability: "admin",
+  readOnly: false,
+  surfaces: ["rest"],
+  input: z.object({ name: z.string().trim().min(1).max(128) }),
+  output: z.object({ id: z.string(), name: z.string() }),
+})
+
+export interface RenameOrgInput {
+  name: string
+}
+
+export const renameOrgCore = async (
+  db: BrainDrizzle,
+  principal: Principal,
+  input: RenameOrgInput,
+): Promise<{ id: string; name: string }> => {
+  assertAdmin(principal)
+  const name = input.name.trim()
+  if (name.length === 0) throw new AuthError(400, "name must not be empty")
+  await db.update(orgsTable).set({ name }).where(eq(orgsTable.id, principal.tenantId))
+  await db.insert(memoryAudit).values({
+    id: crypto.randomUUID(),
+    tenantId: principal.tenantId,
+    userId: principal.userId,
+    action: "org.rename",
+    targetId: principal.tenantId,
+    at: Date.now(),
+  })
+  return { id: principal.tenantId, name }
+}
+
+export const renameOrgOp: AdminBoundOp<RenameOrgInput, { id: string; name: string }> = {
+  def: RENAME_ORG_OP,
+  handler: (ctx, input) => renameOrgCore(drizzle(ctx.env.DB), ctx.principal, input),
+}
+
 // ── LIST_ORGS_OP ──────────────────────────────────────────────────────────────
 
 /**
@@ -1919,6 +1965,7 @@ export const ADMIN_OPS = [
   listAuditOp,
   getStatsOp,
   createOrgOp,
+  renameOrgOp,
   listOrgsOp,
   searchUserByEmailOp,
   addMemberOp,

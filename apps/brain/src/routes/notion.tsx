@@ -158,8 +158,8 @@ function NotionPage() {
           <CardContent className="flex flex-col gap-3">
             <p className="text-muted text-sm">
               Connect Notion workspace{" "}
-              <span className="font-medium">{workspace ?? "(unknown)"}</span> to this org? Only
-              confirm if you just authorized this workspace — otherwise cancel.
+              <span className="font-medium">{workspace ?? "(unknown)"}</span> to this Brain
+              workspace? Only confirm if you just authorized this workspace — otherwise cancel.
             </p>
             <div className="flex gap-2">
               <button

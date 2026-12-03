@@ -50,3 +50,4 @@ export {
   verifyMachineToken,
   verifyUploadToken,
 } from "./tokens"
+export { personalWorkspaceName } from "./workspace-name"

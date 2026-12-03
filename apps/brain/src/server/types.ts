@@ -259,6 +259,11 @@ export interface CreateOrgResult {
   slug: string
 }
 
+export interface RenameOrgResult {
+  id: string
+  name: string
+}
+
 // --- Membership management ---
 
 export interface SearchUserResult {

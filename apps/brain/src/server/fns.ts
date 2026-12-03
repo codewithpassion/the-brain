@@ -52,6 +52,7 @@ import type {
   PendingReviewsResult,
   RecallResult,
   RemoveMemberResult,
+  RenameOrgResult,
   ReprocessDocumentResult,
   ResolveContradictionResult,
   RevokeApiKeyResult,
@@ -547,6 +548,20 @@ export const createOrg = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Result<CreateOrgResult>> => {
     try {
       const out = await brainCall<CreateOrgResult>("create_org", false, data)
+      return { ok: true, data: out }
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+/**
+ * `rename_org` (owner/admin) — rename the ACTIVE org. Display name only; the slug is unchanged.
+ */
+export const renameOrg = createServerFn({ method: "POST" })
+  .validator((d: { name: string }) => d)
+  .handler(async ({ data }): Promise<Result<RenameOrgResult>> => {
+    try {
+      const out = await brainCall<RenameOrgResult>("rename_org", false, data)
       return { ok: true, data: out }
     } catch (error) {
       return fail(error)

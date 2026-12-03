@@ -64,7 +64,7 @@ function ApiKeysPage() {
       <header>
         <h1 className="font-semibold text-2xl tracking-tight">API Keys</h1>
         <p className="text-muted text-sm">
-          Manage bk_ API keys for this org. Admin only. Revoked keys stop working immediately.
+          Manage bk_ API keys for this workspace. Admin only. Revoked keys stop working immediately.
         </p>
       </header>
 

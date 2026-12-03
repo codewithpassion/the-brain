@@ -14,6 +14,7 @@ import { AuthError } from "./errors"
 import { mintApiKey } from "./mint"
 import { autoProvisionOrg, loadMembershipPrincipal } from "./principal"
 import { nowSeconds, randomToken, sha256Hex } from "./tokens"
+import { personalWorkspaceName } from "./workspace-name"
 
 const DEVICE_CODE_EXPIRES_IN = 900 // 15 minutes
 const ACCESS_TOKEN_EXPIRES_IN = 3600 // 1 hour
@@ -109,7 +110,7 @@ export const approveDeviceSession = async (
   const verifier = clerkVerifier ?? createClerkVerifier(env)
   const identity = await verifier.verify(bearer)
   if (!identity) throw new AuthError(401, "invalid Clerk token")
-  const { userId, email } = identity
+  const { userId } = identity
 
   const db = drizzle(env.DB)
 
@@ -126,7 +127,9 @@ export const approveDeviceSession = async (
   if (session.status !== "pending") throw new AuthError(400, "device code already used")
 
   // Auto-provision the user's own org (idempotent on concurrent first-logins) then build minter.
-  const tenantId = await autoProvisionOrg(db, userId, email ?? userId)
+  const tenantId = await autoProvisionOrg(db, userId, () =>
+    personalWorkspaceName(env.CLERK_SECRET_KEY, identity),
+  )
   const minter = await loadMembershipPrincipal(db, userId, tenantId)
   if (!minter) throw new AuthError(500, "membership not found after provision")
 

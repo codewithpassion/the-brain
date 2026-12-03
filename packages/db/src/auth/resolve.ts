@@ -19,6 +19,7 @@ import { AuthError } from "./errors"
 import { resolveApiKeyPrincipal } from "./mint"
 import { autoProvisionOrg, loadMembershipPrincipal, resolveTenantSelector } from "./principal"
 import { nowSeconds, verifyMachineToken } from "./tokens"
+import { personalWorkspaceName } from "./workspace-name"
 
 /** Options bag — makes the Clerk verifier, DB, and active-tenant pin injectable for tests. */
 export interface ResolvePrincipalOptions {
@@ -53,6 +54,7 @@ export const activeTenant = (
 /** Clerk-JWT branch: identity → active tenant (or first-login auto-provision) → Principal. */
 const resolveClerkPrincipal = async (
   db: BrainDrizzle,
+  clerkSecretKey: string | undefined,
   request: Request,
   identity: ClerkIdentity,
   options: ResolvePrincipalOptions,
@@ -64,7 +66,9 @@ const resolveClerkPrincipal = async (
     .limit(1)
   if (existing.length === 0) {
     // Brand-new user, no org at all → auto-provision own org (org == user) and bind to it.
-    const tenantId = await autoProvisionOrg(db, identity.userId, identity.email ?? identity.userId)
+    const tenantId = await autoProvisionOrg(db, identity.userId, () =>
+      personalWorkspaceName(clerkSecretKey, identity),
+    )
     const principal = await loadMembershipPrincipal(db, identity.userId, tenantId)
     if (!principal) throw new AuthError(500, "auto-provision produced no membership")
     return principal
@@ -93,7 +97,7 @@ export const resolvePrincipal = async (
     const verifier = options.clerkVerifier ?? createClerkVerifier(env)
     const identity = await verifier.verify(bearer)
     if (!identity) throw new AuthError(401, "invalid Clerk token")
-    return resolveClerkPrincipal(db, request, identity, options)
+    return resolveClerkPrincipal(db, env.CLERK_SECRET_KEY, request, identity, options)
   }
 
   // 2. `bdev_` HMAC machine token — stateless; tenantId baked into the signed claims.

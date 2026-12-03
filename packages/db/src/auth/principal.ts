@@ -149,7 +149,8 @@ const slugForUser = async (userId: string): Promise<string> =>
 
 /**
  * Auto-provision the user's own org on first Clerk login (PRD LOCKED DECISION: org == user,
- * owner membership with `allowed_scopes = '*'`). Idempotent under concurrent first-requests:
+ * owner membership with `allowed_scopes = '*'`). `displayName` may be a lazy function; it runs
+ * only when the org row does not exist yet, so an existing org is never renamed. Idempotent under concurrent first-requests:
  * the deterministic org id + UNIQUE slug and the deterministic membership PK make both
  * inserts no-ops on conflict, so a duplicate request creates nothing new. The two inserts run
  * sequentially (the test backend, bun:sqlite, has no `db.batch`; on D1 each statement is
@@ -160,14 +161,20 @@ const slugForUser = async (userId: string): Promise<string> =>
 export const autoProvisionOrg = async (
   db: BrainDrizzle,
   userId: string,
-  displayName: string,
+  displayName: string | (() => Promise<string>),
 ): Promise<string> => {
   const tenantId = orgIdForUser(userId)
   const slug = await slugForUser(userId)
-  await db
-    .insert(orgs)
-    .values({ id: tenantId, name: displayName, slug, createdBy: userId })
-    .onConflictDoNothing()
+  const orgExists =
+    (await db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, tenantId)).limit(1)).length > 0
+  if (!orgExists) {
+    // A lazy name is resolved only when the org is actually being created (it may call Clerk).
+    const name = typeof displayName === "string" ? displayName : await displayName()
+    await db
+      .insert(orgs)
+      .values({ id: tenantId, name, slug, createdBy: userId })
+      .onConflictDoNothing()
+  }
   await db
     .insert(memberships)
     .values({
