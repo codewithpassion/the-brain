@@ -109,7 +109,7 @@ function WikiLayout() {
         className="grid grid-cols-1 gap-6 md:grid-cols-[var(--wiki-tree-w)_minmax(0,1fr)]"
         style={{ "--wiki-tree-w": `${width}px` } as CSSProperties}
       >
-        <aside className="relative md:sticky md:top-6 md:max-h-[calc(100vh-3rem)] md:self-start md:overflow-y-auto md:border-border md:border-r md:pr-4">
+        <aside className="relative md:sticky md:top-6 md:h-[calc(100vh-3rem)] md:self-start md:overflow-y-auto md:border-border md:border-r md:pr-4">
           <WikiSidebar pages={pages} />
           <ResizeHandle width={width} onResize={setWidth} />
         </aside>
