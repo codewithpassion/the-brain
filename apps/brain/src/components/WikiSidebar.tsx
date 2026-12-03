@@ -131,6 +131,9 @@ function TreeRow({
           to="/wiki/$"
           params={{ _splat: node.path }}
           title={node.path}
+          // Navigating to a folder opens it (ancestor expansion). Clicking the folder you are
+          // already on does not navigate, so toggle it instead: the second click closes it.
+          onClick={isNamespace && isActive ? () => toggle(key(section, node.path)) : undefined}
           className="flex min-w-0 flex-1 items-center gap-1.5 truncate py-1"
         >
           <span className={cn("shrink-0", iconColor)}>
