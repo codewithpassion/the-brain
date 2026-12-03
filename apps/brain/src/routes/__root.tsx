@@ -33,6 +33,7 @@ import { ThemeSwitcher } from "../components/ThemeSwitcher"
 import { Toaster } from "../components/Toaster"
 import { getClientEnv } from "../env"
 import { DEFAULT_THEME, THEME_BOOT_SCRIPT } from "../lib/theme"
+import { cn } from "../lib/utils"
 import appCss from "../styles/app.css?url"
 
 export const Route = createRootRoute({
@@ -262,7 +263,17 @@ function RootDocument({ children }: { children: ReactNode }) {
 
           {/* ── Content ── */}
           <div className="min-w-0 flex-1">
-            <main className="mx-auto w-full max-w-6xl px-4 py-6 md:px-10 md:py-10">{children}</main>
+            <main
+              className={cn(
+                "w-full px-4 py-6",
+                // The wiki (tree + page) uses the full content width; other pages stay centred.
+                location.pathname.startsWith("/wiki")
+                  ? "md:px-6 md:py-6"
+                  : "mx-auto max-w-6xl md:px-10 md:py-10",
+              )}
+            >
+              {children}
+            </main>
           </div>
         </div>
         <CommandPalette />
